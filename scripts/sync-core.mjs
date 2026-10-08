@@ -1,9 +1,11 @@
-export const fingerprint = item => item ? JSON.stringify({kind:item.kind,day:item.day||'',payload:item.payload}) : null;
+const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
+const normalize=value=>value===null||value===undefined?null:JSON.stringify(canonical(JSON.parse(value)));
+export const fingerprint = item => item ? JSON.stringify(canonical({kind:item.kind,day:item.day||'',payload:item.payload})) : null;
 export function planSync(local, remote, base={}, makeId=()=>crypto.randomUUID()) {
   const l=new Map(local.map(i=>[i.id,i])), r=new Map(remote.map(i=>[i.id,i]));
   const writes=[], conflicts=[];
   for(const id of new Set([...l.keys(),...r.keys()])) {
-    const a=l.get(id), b=r.get(id), af=fingerprint(a), bf=fingerprint(b), before=base[id]??null;
+    const a=l.get(id), b=r.get(id), af=fingerprint(a), bf=fingerprint(b), before=normalize(base[id]);
     if(af===bf||!a)continue;
     if(!b||bf===before){writes.push({item:a,expectedUpdated:b?.updated??null});continue;}
     if(af===before)continue;
