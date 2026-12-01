@@ -19,7 +19,7 @@ document.addEventListener('click',async e=>{
 async function loadTopicJob(date){try{const r=await api('topic-jobs?date='+encodeURIComponent(date));topicJobs.set(date,r.job);if(r.job?.result)topicCandidateCounts.set(date,pendingCandidateCount(r.job));else topicCandidateCounts.delete(date);if(r.job?.status==='running')pollTopicJob(date,r.job.id);if(day===date)render();}catch(e){toast(e.message);}}
 // Sidebar counts must load independently of opening the topic page.
 function preloadTopicCount(){if(location.origin!=='http://127.0.0.1:4318'||topicLoaded.has(day))return;const date=day;topicLoaded.add(date);queueMicrotask(()=>loadTopicJob(date));}
-new MutationObserver(preloadTopicCount).observe(document.getElementById('app'),{childList:true});
+new MutationObserver(preloadTopicCount).observe(document.getElementById('viewStage')||document.getElementById('app'),{childList:true});
 preloadTopicCount();
 const topicCandidateDrafts=new Map();
 function candidateDrafts(j){
@@ -91,7 +91,7 @@ document.addEventListener('change',e=>{
 });
 document.addEventListener('click',e=>{const b=e.target.closest('[data-candidate-clear]');if(!b)return;const f=b.closest('form'),drafts=candidateDrafts(topicJobs.get(f.dataset.date));for(const d of drafts.values())d.picked=false;for(const p of f.querySelectorAll('input[type="checkbox"][name="pick"]'))p.checked=false;for(const p of f.querySelectorAll('input[type="hidden"][name="pick"]'))p.remove();syncCandidateSelection();});
 document.addEventListener('input',e=>{if(!e.target.hasAttribute('data-candidate-edit'))return;const f=e.target.form,j=topicJobs.get(f.dataset.date);candidateDrafts(j).get(Number(e.target.dataset.candidateEdit)).title=e.target.value;const row=e.target.closest('article');row.querySelector('[data-candidate-title]').textContent=e.target.value;row.querySelector('input[name="pick"]').setAttribute('aria-label','选择：'+e.target.value);});
-new MutationObserver(()=>{syncCandidateSelection();syncTopicLibrarySelection();}).observe(document.getElementById('app'),{childList:true});
+new MutationObserver(()=>{syncCandidateSelection();syncTopicLibrarySelection();}).observe(document.getElementById('viewStage')||document.getElementById('app'),{childList:true});
 
 setInterval(()=>{const j=topicJobs.get(day),el=document.querySelector('[data-regenerate-elapsed]');if(j?.status==='running'&&el){if(!j._observedStartedAt)j._observedStartedAt=Date.now();el.textContent='本页已等待 '+Math.floor((Date.now()-j._observedStartedAt)/1000)+' 秒 · '+(j.progress?.phase==='researching'?'正在检索参考':'等待模型返回结果');}},1000);
 
