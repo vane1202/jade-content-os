@@ -9,7 +9,7 @@ function controls(){const area=document.getElementById('sync-controls');if(!area
 new MutationObserver(controls).observe(document.getElementById('app'),{childList:true,subtree:true});controls();
 async function open(){
  if(document.getElementById('drive-panel'))return;
- const panel=document.createElement('dialog');panel.id='drive-panel';panel.style.cssText='width:min(680px,90vw);border:1px solid #dbe4de;border-radius:18px;padding:24px';
+ const panel=document.createElement('dialog');panel.id='drive-panel';panel.className='drive-dialog';
  panel.innerHTML='<h2>Google云盘 · 工作台数据备份</h2><p>仅备份选题、脚本、素材登记信息、排期、账号资料和复盘等文字记录。视频素材、成片、浏览器配置和本地密钥不会上传。</p><label>Google OAuth 客户端 ID<input id="drive-client" placeholder="…apps.googleusercontent.com" style="width:100%"></label><p class="muted">首次配置：启用 Google Drive API，创建网页应用 OAuth 客户端，将 http://127.0.0.1:4318 加入获授权 JavaScript 来源；测试模式加入自己的 Google 账号。</p><div class="actions"><button id="drive-save">保存配置</button><button id="drive-auth">连接Google云盘</button><button id="drive-upload">备份当前数据</button><button id="drive-list">查看云盘备份</button><button id="drive-disconnect">断开本次连接</button><button id="drive-close">关闭</button></div><p id="drive-note"></p><div id="drive-files"></div>';
  document.body.append(panel);panel.showModal();panel.onclose=()=>panel.remove();
  const note=t=>panel.querySelector('#drive-note').textContent=t;
