@@ -1,0 +1,9 @@
+import fs from 'node:fs';function edit(f,o,n){const s=fs.readFileSync(f,'utf8');if(!s.includes(o))throw Error('Missing '+f);fs.writeFileSync(f,s.replace(o,n));}
+edit('src/reach-ui.js','${!s.profile||reachFeed.busy?\'disabled\':\'\'}>搜索翡翠内容','${!s.profile||!c.profiles.some(p=>p.id===s.profile)||reachFeed.busy?\'disabled\':\'\'}>搜索翡翠内容');
+edit('src/reach-ui.js',"'尚未检查 / 无连接'", "(c.checkedAt?'未发现已连接配置':'尚未检查')");
+edit('src/reach-ui.js',"<div class=\"note amber\">${esc(reachFeed.errors.join('；'))}</div>", "<div class=\"note amber\"><strong>上次搜索错误（${esc(date(reachFeed.lastErrorAt||reachFeed.lastAttempt))}；不代表本次连接检查失败）</strong><br>${esc(reachFeed.errors.join('；'))}</div>");
+edit('src/reach-ui.js',"toast(b.hasAttribute('data-reach-check')?'已更新连接检查；未执行平台搜索':'已启动本地搜索');", "toast(b.hasAttribute('data-reach-check')?(reachFeed.connection.profiles.length?'连接已检查，发现'+reachFeed.connection.profiles.length+'个浏览器配置；请选择后再搜索':'后台已检查，尚未发现浏览器扩展连接'):'已启动本地搜索');");
+edit('src/reach-ui.js','<option value="">暂不选择</option>${reachFeed.connection.profiles.map', '<option value="">暂不选择</option>${s.profile&&!reachFeed.connection.profiles.some(p=>p.id===s.profile)?`<option value="${esc(s.profile)}" selected>${esc(s.profile)}（暂未连接，保留原设置）</option>`:\'\'}${reachFeed.connection.profiles.map');
+edit('scripts/agent-reach-collector.mjs',"if(c.profile&&!s.connection.profiles.some(p=>p.id===c.profile))throw Error('请先检查连接，并选择发现的浏览器配置');", "if(c.profile&&!s.connection.profiles.some(p=>p.id===c.profile)&&(c.profile!==s.settings.profile||c.enabled))throw Error('请先检查连接，并选择发现的浏览器配置');");
+edit('tests/reach.test.mjs',"createReachCollector} from", "createReachCollector,reachCliError} from");
+edit('tests/reach.test.mjs',"a.includes('--help')||a[0]==='--version'||a[0]==='profile'", "a.includes('--help')||a[0]==='--version'||a[0]==='profile'||a[0]==='doctor'");

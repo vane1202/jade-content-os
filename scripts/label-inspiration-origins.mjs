@@ -1,0 +1,11 @@
+import fs from 'node:fs';function edit(f,o,n){const s=fs.readFileSync(f,'utf8');if(!s.includes(o))throw Error('Missing '+f+' '+o.slice(0,40));fs.writeFileSync(f,s.replace(o,n));}
+edit('src/signals-ui.js',"i.payload.platform||(i.payload.signalType==='news'?'新闻灵感':'手动灵感')", "inspirationOrigin(i.payload).label");
+edit('src/signals-ui.js',"signalTab==='manual'?`<div class=\"grid-two\">", "signalTab==='manual'?`<div class=\"note\" style=\"margin-bottom:16px\">你记录现场观察和客户反馈；Agent整理可用角度。每条标明来源，确认后再转为选题。预置建议仅供启发，不是实时热点；来源不明的旧记录标为待确认。</div><div class=\"grid-two\">");
+edit('src/app.js',"payload:{title,notes:'待发展为选题',channel:'factory',source:''}", "payload:{title,notes:'待发展为选题',channel:'factory',source:'',origin:'preset'}");
+edit('src/app.js',"title:t.payload.title+'：根据反馈调整',notes:", "title:t.payload.title+'：根据反馈调整',origin:'review',notes:");
+edit('src/app.js',"<div class=\"field\"><label>建议产线</label>", "<div class=\"field\"><label for=\"idea-origin\">灵感来源</label><select id=\"idea-origin\" name=\"origin\">${Object.entries(inspirationOriginLabels).map(([k,l])=>`<option value=\"${k}\" ${k===(existing?inspirationOrigin(p).key:'manual')?'selected':''}>${esc(l)}</option>`).join('')}</select></div><div class=\"field\"><label>建议产线</label>");
+edit('src/app.js',"t.payload.notes=i.payload.notes;rows.unshift(t);", "t.payload.notes=i.payload.notes;t.payload.inspirationSource={id:i.id,title:i.payload.title,origin:inspirationOrigin(i.payload).key,source:i.payload.source||''};rows.unshift(t);");
+edit('scripts/codex-topic-service.mjs',"import {simplifyTopicText", "import {inspirationOrigin} from '../src/inspiration-origin.js';\nimport {simplifyTopicText");
+edit('scripts/codex-topic-service.mjs',"notes:text(i.payload.notes),source:", "notes:text(i.payload.notes),origin:inspirationOrigin(i.payload).label,source:");
+edit('scripts/build.mjs',"fs.readFileSync('node_modules/opencc-js/dist/umd/t2cn.js','utf8')+'\\n'+", "fs.readFileSync('node_modules/opencc-js/dist/umd/t2cn.js','utf8')+'\\n'+fs.readFileSync('src/inspiration-origin.js','utf8').replaceAll('export ','')+'\\n'+");
+edit('scripts/local-server.mjs',"fs.readFileSync(path.join(root,'node_modules/opencc-js/dist/umd/t2cn.js'),'utf8')+'\\n'+", "fs.readFileSync(path.join(root,'node_modules/opencc-js/dist/umd/t2cn.js'),'utf8')+'\\n'+readSource('inspiration-origin.js').replaceAll('export ','')+'\\n'+");

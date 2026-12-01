@@ -29,3 +29,6 @@
 - https://docs.apify.com/api/v2/actors-runs-post
 
 本模块是本地采集器，不依赖NewsNow，也不使用用户FB/TK登录Cookie。需要更换服务商时应先核验新服务的字段与计费规则。
+
+## Facebook数据源更新
+Facebook已改为广告资料库：珠宝翡翠、投放中、全部地区、所有广告、全部媒体。Agent-Reach使用本地jade-facebook ads-library适配器；Apify备用改用apify/facebook-ads-scraper。普通FB搜索不再进入采集页。可见卡片提取已验证，浏览器配置未选择，定时关闭。广告开始投放日期不等于视频发布日期；不推测曝光、花费、转化。

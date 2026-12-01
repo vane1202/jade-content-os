@@ -1,0 +1,1 @@
+export const storyFixture={origin:'fictional',characters:'母亲与女儿',wish:'把一份牵挂留在身边',jadeRole:'旧玉镯承接共同回忆',conflict:'两人表达关心的方式不同',turn:'发现对方一直记得的小细节',ending:'以陪伴收束，不强制购买',sourceBasis:'独立创作，成片标注虚构故事／情景演绎'};
