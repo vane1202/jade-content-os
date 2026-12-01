@@ -307,6 +307,38 @@ tbody tr:hover {
   margin-top: 2px;
 }
 
+.sticky-table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+  position: relative;
+}
+
+.ink-table .mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.ink-table th.sticky-col,
+.ink-table td.sticky-col {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  background: var(--surface);
+  border-right: 1px solid var(--line-soft);
+  min-width: 170px;
+  max-width: 240px;
+  white-space: normal;
+}
+
+.ink-table thead th.sticky-col {
+  background: var(--sidebar);
+  z-index: 3;
+}
+
+.ink-table tbody tr:hover td.sticky-col {
+  background: var(--sidebar);
+}
+
 /* Progress Bar */
 .progress {
   height: 6px;
