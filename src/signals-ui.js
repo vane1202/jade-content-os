@@ -1,45 +1,210 @@
 var signalInterfaceReady;
-let signalFeed={items:[],updatedAt:null,errors:[]},signalTab='overview',signalLoading=false,signalAttempted=false,signalError='',signalRegion='all',signalLanguage='all',signalSort='relevance',signalLane='all';
+var signalFeed={items:[],updatedAt:null,errors:[]},signalTab='overview',signalLoading=false,signalAttempted=false,signalError='',signalRegion='all',signalLanguage='all',signalSort='relevance',signalLane='all';
+var signalOnlyUnconverted=false,signalPainTheme='all',signalSavedFilter='all',signalVideoSort='views',signalManageSub='collector',signalFeedLimit=18,signalCreativeKind='all',lastIgnoredSignalId='';
 signalInterfaceReady=true;
+
 const signalRegionLabels={CN:'中国大陆',TW:'台湾',HK:'香港',MO:'澳门',SG:'新加坡',MY:'马来西亚',MM:'缅甸',TH:'泰国',ID:'印度尼西亚',VN:'越南',PH:'菲律宾',GLOBAL:'全球中文'};
 const signalLanguageLabels={'zh-Hans':'简体中文','zh-Hant':'繁体中文',en:'英文'};
-async function loadSignals(force=false){if(signalLoading)return;signalLoading=true;signalAttempted=true;refreshSignalSurface();try{signalFeed=await api('signals'+(force?'?refresh=1':''));signalError='';}catch(e){signalError=e.message;}finally{signalLoading=false;refreshSignalSurface();}}
-const intelTitles={overview:'翡翠情报',creative:'创作线索',recent:'创作线索',today:'创作线索',web:'网页线索',discussion:'消费者讨论',video:'短视频参考',ads:'广告参考',manual:'我的灵感',saved:'已收藏线索',manage:'采集管理',domestic:'国内线索',sources:'来源状态'};
+const signalPainThemes=['全部主题','真假与鉴定','选购与避坑','定制与圈口','工艺与选料','情感与故事','行业观察'];
+
+async function loadSignals(force=false){
+ if(signalLoading)return;
+ signalLoading=true;signalAttempted=true;refreshSignalSurface();
+ try{signalFeed=await api('signals'+(force?'?refresh=1':''));signalError='';}
+ catch(e){signalError=e.message;}
+ finally{signalLoading=false;refreshSignalSurface();}
+}
+
+const intelTitles={
+ overview:'翡翠情报',
+ creative:'精选线索',
+ recent:'精选线索',
+ today:'精选线索',
+ web:'精选线索',
+ domestic:'精选线索',
+ discussion:'消费者痛点',
+ video:'视频与广告参考',
+ ads:'视频与广告参考',
+ manual:'我的灵感库',
+ saved:'我的灵感库',
+ manage:'来源与采集管理',
+ sources:'来源与采集管理'
+};
+
 function intelDate(value){return value?new Date(value).toLocaleString('zh-CN',{timeZone:'Asia/Taipei',hour12:false}):'尚未取得';}
+function intelShortDate(value){
+ if(!value)return '';
+ const d=new Date(value);
+ return Number.isFinite(d.getTime())?d.toLocaleDateString('zh-CN',{timeZone:'Asia/Taipei'}):'';
+}
 function intelMatches(value){return !query||toSimple(JSON.stringify(value)).toLowerCase().includes(toSimple(query).toLowerCase());}
-function intelLaneMatch(ch){return signalLane==='all'||(ch||'factory')===signalLane;}
+function intelResolveChannel(item){
+ if(typeof inferSignalChannel==='function')return inferSignalChannel(item);
+ const p=item?.payload||item||{};
+ return p.suggestedChannel||p.channel||'factory';
+}
+function intelResolveTopicTag(item){
+ if(typeof signalTopicTag==='function')return signalTopicTag(item);
+ return '行业观察';
+}
+function intelChannelMeta(ch){
+ const fallback={factory:{short:'真实拍摄',color:'green'},calm:{short:'翡翠故事',color:'amber'},ads:{short:'解压视频',color:'blue'}};
+ if(typeof channels!=='undefined'&&channels&&channels[ch])return channels[ch];
+ return fallback[ch]||fallback.factory;
+}
+function intelLaneMatch(itemOrChannel){
+ if(signalLane==='all')return true;
+ const ch=typeof itemOrChannel==='string'?itemOrChannel:intelResolveChannel(itemOrChannel);
+ return (ch||'factory')===signalLane;
+}
+function intelTasksList(){
+ if(typeof tasks==='function')return tasks();
+ return typeof rows!=='undefined'?rows.filter(r=>r.kind==='task'&&!r.payload?.archived):[];
+}
+function intelPromotedTask(sourceId){
+ return intelTasksList().find(r=>r.payload?.inspirationSource?.id===sourceId);
+}
+function intelActiveFeedGroup(){
+ if(['video','ads'].includes(signalTab))return 'video';
+ if(['saved','manual'].includes(signalTab))return 'saved';
+ if(['manage','sources'].includes(signalTab))return 'manage';
+ if(signalTab==='discussion')return 'discussion';
+ return 'overview';
+}
+
 function intelSignals(type){
  const hidden=settings().ignoredSignals||[],words=signalFeed.config?.keywords||['翡翠','jadeite'];
  const score=i=>words.reduce((n,k)=>n+(String(i.title).toLowerCase().includes(k.toLowerCase())?2:0),0);
- return signalFeed.items.filter(i=>i.type===type&&!hidden.includes(i.id)&&intelMatches(i)&&intelLaneMatch(i.suggestedChannel||'factory')&&(signalRegion==='all'||i.searchRegions?.includes(signalRegion))&&(signalLanguage==='all'||i.language===signalLanguage)).sort((a,b)=>(signalSort==='relevance'?score(b)-score(a):0)||String(b.publishedAt||'').localeCompare(String(a.publishedAt||'')));
+ return signalFeed.items.filter(i=>(!type||i.type===type)&&!hidden.includes(i.id)&&intelMatches(i)&&intelLaneMatch(i)&&(signalRegion==='all'||i.searchRegions?.includes(signalRegion))&&(signalLanguage==='all'||i.language===signalLanguage)).sort((a,b)=>(signalSort==='relevance'?score(b)-score(a):0)||String(b.publishedAt||'').localeCompare(String(a.publishedAt||'')));
 }
-function intelPreviewNews(items){const seen=new Set();return items.filter(i=>{let title=String(i.title);if(i.publisher&&title.endsWith(' - '+i.publisher))title=title.slice(0,-i.publisher.length-3);const key=toSimple(title).toLowerCase().replace(/[\s\p{P}]/gu,'');if(seen.has(key))return false;seen.add(key);return true;}).slice(0,2);}
+
+function intelPreviewNews(items){
+ const seen=new Set();
+ return items.filter(i=>{
+  let title=String(i.title);
+  if(i.publisher&&title.endsWith(' - '+i.publisher))title=title.slice(0,-i.publisher.length-3);
+  const key=toSimple(title).toLowerCase().replace(/[\s\p{P}]/gu,'');
+  if(seen.has(key))return false;seen.add(key);return true;
+ }).slice(0,2);
+}
+
 function intelMedia(){
- const seen=new Set();return [...reachFeed.items.map(i=>({...i,_provider:'reach'})),...socialFeed.items.map(i=>({...i,_provider:'social'}))].filter(i=>{
-  const key=i.url||i.id;if(seen.has(key))return false;seen.add(key);return intelMatches(i);
+ const seen=new Set(),hidden=new Set(settings().ignoredSignals||[]);
+ return [...reachFeed.items.map(i=>({...i,_provider:'reach'})),...socialFeed.items.map(i=>({...i,_provider:'social'}))].filter(i=>{
+  if(hidden.has(i.id))return false;
+  const key=i.url||i.id;if(seen.has(key))return false;seen.add(key);
+  return intelMatches(i);
  }).sort((a,b)=>String(b.collectedAt||'').localeCompare(String(a.collectedAt||'')));
 }
+
 function intelIsAd(i){return i.contentType==='ad'||!!i.adId;}
+
 function intelPreviewVideos(items){
  const readable=items.filter(i=>toSimple(i.title||'').replace(/#[^\s#]+/gu,'').trim().length>=8),pool=readable.length?readable:items,first=pool[0];
- if(!first)return [];const next=pool.find(i=>i.platform!==first.platform)||pool[1];return next?[first,next]:[first];
+ if(!first)return [];
+ const next=pool.find(i=>i.platform!==first.platform)||pool[1];
+ return next?[first,next]:[first];
 }
+
 function intelLink(url,label){return /^https?:\/\//i.test(url||'')?`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(label)} ↗</a>`:'<span class="caption">来源链接未返回</span>';}
 function intelEmpty(text,loading=false){return loading?'<div class="intel-skeleton" role="status" aria-label="正在读取线索"><span></span><span></span><span></span></div>':`<div class="intel-empty">${esc(text)}</div>`;}
+
 function intelCollectionStatus(group,hasItems=false){
- if(!hasItems&&(query||signalRegion!=='all'||signalLanguage!=='all'))return intelEmpty('没有符合当前筛选条件的线索，请调整搜索、地区或语言。');
+ if(!hasItems&&(query||signalRegion!=='all'||signalLanguage!=='all'))return intelEmpty('没有符合当前筛选条件的线索，请调整搜索、产线或语言。');
  const sources=(signalFeed.sources||[]).filter(s=>s.group===group);
  if(!sources.length)return hasItems?'':intelEmpty(signalLoading?'正在检索来源…':'定向采集尚未运行，刷新信息后查看结果。');
  return '<div class="intel-collection-status" role="status">'+sources.map(s=>'<p><strong>'+esc(s.name)+'</strong><br><span>'+esc(s.status)+' · '+(Number(s.count)||0)+' 条</span></p>').join('')+'<button class="quiet" data-signal-tab="sources">查看来源详情 ↗</button></div>';
 }
-function intelPromotedTask(sourceId){return (typeof rows!=='undefined'?rows:[]).find(r=>r.kind==='task'&&!r.payload?.archived&&r.payload?.inspirationSource?.id===sourceId);}
-function intelSignalCard(i){
- const saved=rows.some(r=>r.id===i.id&&!r.payload.archived),promoted=intelPromotedTask(i.id),summary=toSimple(i.summary||''),normalize=v=>String(v).toLowerCase().replace(/[\s\p{P}]/gu,''),excerpt=summary&&normalize(summary)!==normalize(i.title)?summary:'';
- return `<article class="intel-item ${saved?'is-saved':''} ${promoted?'is-promoted':''}" data-intel-saved="${saved}"><div class="intel-meta"><span>${esc(i.publisher||'来源待核实')}</span><span>${esc(i.publishedAt?new Date(i.publishedAt).toLocaleDateString('zh-CN'):'日期未知')}</span></div><details class="intel-detail"><summary><h3>${esc(toSimple(i.title))}</h3></summary><div class="intel-detail-body"><p>${esc(toSimple(i.angle||''))}</p><p>发布：${esc(intelDate(i.publishedAt))}<br>采集：${esc(intelDate(i.collectedAt||signalFeed.updatedAt))}</p><p>实际地区：${esc(i.region||'未知')} · ${esc(i.regionBasis||'待核实')}<br>语言：${esc(signalLanguageLabels[i.language]||'未知')}</p><p>${i.referencePeriod?esc(i.referencePeriod)+' · ':''}${esc(i.verification||'正文待核实')}${i.relatedSources?.length?' · 合并重复来源 '+i.relatedSources.length+' 条':''}</p><div class="actions">${promoted?`<span class="badge green">已转选题</span><button type="button" class="quiet button-small" data-open="${esc(promoted.id)}">查看脚本 ↗</button>`:`<button type="button" data-signal-topic="${esc(i.id)}">一键转选题</button>`}<button type="button" class="quiet" data-signal-ignore="${esc(i.id)}">忽略</button></div></div></details>${excerpt?`<p class="intel-excerpt">${esc(excerpt)}</p>`:''}<div class="intel-item-footer"><span class="intel-tag">${i.referencePeriod?esc(i.referencePeriod):i.publishedAt?'正文待核实':'发布日期未知'}</span><div>${intelLink(i.url,'打开原文')}<button class="intel-save ${saved?'is-saved':''}" data-signal-save="${esc(i.id)}" aria-label="${saved?'已收藏':'收藏'}：${esc(i.title)}" ${saved?'disabled':''}>${saved?'已收藏':'收藏'}</button></div></div></article>`;
+
+function intelCleanExcerpt(raw,title){
+ const s=toSimple(String(raw||'')).replace(/\s*\.\.\.\s*/g,' · ').replace(/\s+/g,' ').trim();
+ if(!s)return '';
+ const norm=v=>v.toLowerCase().replace(/[\s\p{P}]/gu,'');
+ if(norm(s)===norm(toSimple(String(title||''))))return '';
+ return s.length>150?s.slice(0,149)+'…':s;
 }
+
+function intelSignalCard(i){
+ const saved=rows.some(r=>r.id===i.id&&!r.payload?.archived),promoted=intelPromotedTask(i.id);
+ const ch=intelResolveChannel(i),cm=intelChannelMeta(ch),tag=intelResolveTopicTag(i);
+ const excerpt=intelCleanExcerpt(i.summary||'',i.title);
+ const dateStr=intelShortDate(i.publishedAt)||(i.referencePeriod?toSimple(i.referencePeriod):'日期待核实');
+ const subMeta=`${i.referencePeriod?esc(i.referencePeriod)+' · ':''}${esc(i.verification||'正文待核实')}${i.relatedSources?.length?' · 合并重复来源 '+i.relatedSources.length+' 条':''}`;
+ return `<article class="intel-card intel-item ${saved?'is-saved':''} ${promoted?'is-promoted':''}" data-intel-saved="${saved}">
+  <div class="intel-card-head">
+   <div class="intel-card-badges">
+    <span class="badge ${cm.color}">${esc(cm.short)}</span>
+    <span class="intel-topic-tag">${esc(tag)}</span>
+   </div>
+   <div class="intel-card-source"><span>${esc(i.publisher||'来源待核实')}</span><span class="mono">${esc(dateStr)}</span></div>
+  </div>
+  <h3 class="intel-card-title">${esc(toSimple(i.title))}</h3>
+  ${excerpt?`<p class="intel-excerpt">${esc(excerpt)}</p>`:''}
+  <details class="intel-detail">
+   <summary>查看切入点与来源核实</summary>
+   <div class="intel-detail-body">
+    ${i.angle?`<p>${esc(toSimple(i.angle))}</p>`:''}
+    <p>发布：${esc(intelDate(i.publishedAt))} · 采集：${esc(intelDate(i.collectedAt||signalFeed.updatedAt))}</p>
+    <p>语言：${esc(signalLanguageLabels[i.language]||'未知')} · ${esc(i.regionBasis||'地区待核实')}</p>
+    <p>${subMeta}</p>
+   </div>
+  </details>
+  <footer class="intel-item-footer intel-card-footer">
+   <div class="intel-card-primary-actions">
+    ${promoted?`<span class="badge green">✓ 已转选题</span><button type="button" class="quiet button-small" data-open="${esc(promoted.id)}">查看脚本 ↗</button>`:`<button type="button" class="button-small" data-signal-topic="${esc(i.id)}">＋ 一键转选题</button>`}
+   </div>
+   <div class="intel-card-secondary-actions">
+    <button type="button" class="intel-save ${saved?'is-saved':''}" data-signal-save="${esc(i.id)}" aria-label="${saved?'已收藏':'收藏'}：${esc(i.title)}" ${saved?'disabled':''}>${saved?'已收藏':'收藏'}</button>
+    ${intelLink(i.url,'原文')}
+    <button type="button" class="quiet button-small" data-signal-ignore="${esc(i.id)}">忽略</button>
+   </div>
+  </footer>
+ </article>`;
+}
+
+function intelMediaMetricsPills(i){
+ const metric=k=>{const m=reachMetricObservation(i,k);return m.value===null?'未返回':(m.approximate?'约':'')+m.value.toLocaleString('zh-CN');};
+ if(intelIsAd(i)){
+  return `<div class="intel-metrics-bar"><span class="intel-metric-pill">${esc(i.adStatus||'投放中')}</span>${i.startedAt?`<span class="intel-metric-pill mono">始于 ${esc(i.startedAt)}</span>`:''}${i.format?`<span class="intel-metric-pill">${esc(i.format)}</span>`:''}</div>`;
+ }
+ return `<div class="intel-metrics-bar"><span class="intel-metric-pill mono">播放 ${esc(metric('views'))}</span><span class="intel-metric-pill mono">点赞 ${esc(metric('likes'))}</span><span class="intel-metric-pill mono">评论 ${esc(metric('comments'))}</span></div>`;
+}
+
 function intelMediaCard(i){
- const rawTitle=toSimple(i.title||'未返回标题'),shortTitle=rawTitle.replace(/#[^\s#]+/gu,'').trim()||rawTitle,ad=intelIsAd(i),saved=rows.some(r=>r.id===i.id),metric=k=>{const m=reachMetricObservation(i,k);return m.value===null?'未返回':(m.approximate?'约':'')+m.value.toLocaleString('zh-CN');};
- return `<article class="intel-item intel-media-item ${ad?'intel-ad':''} ${saved?'is-saved':''}" data-intel-saved="${saved}"><div class="intel-meta"><span>${esc(i.platform==='YouTube'?'YouTube Shorts':i.platform)}</span><span>${ad?'广告资料库':'视频样本'}</span></div><details class="intel-detail"><summary><h3>${esc(shortTitle)}</h3></summary><div class="intel-detail-body"><p>原始标题：${esc(rawTitle)}</p><p>来源：${esc(i.provider||i._provider)}<br>作者 / 广告主：${esc(i.author||'未返回')}</p>${ad?`<p>资料库编号：${esc(i.adId||'未返回')}<br>投放状态：${esc(i.adStatus||'未返回')}<br>开始投放：${esc(i.startedAt||'未返回')}<br>形式：${esc(i.format||'未返回')} · CTA：${esc(i.cta||'未返回')}</p>`:`<p>播放 ${metric('views')} · 点赞 ${metric('likes')}<br>评论 ${metric('comments')} · 分享 ${metric('shares')}</p><p>原始指标：${esc(JSON.stringify(i.rawMetrics||{}))}</p>`}<p>发布时间：${esc(i.publishedAt?intelDate(i.publishedAt):'未返回')}<br>采集时间：${esc(intelDate(i.collectedAt))}</p><p>${esc(i.angle||'内容与实际效果待核实。')}</p></div></details><div class="intel-item-footer"><span class="intel-tag">${ad?'投放效果待核实':'原始样本'}</span><div>${intelLink(i.url,ad?'查看广告':'查看视频')}<button class="intel-save ${saved?'is-saved':''}" data-${i._provider}-save="${esc(i.id)}" aria-label="${saved?'已收藏':'收藏'}：${esc(i.title)}" ${saved?'disabled':''}>${saved?'已收藏':'收藏'}</button></div></div></article>`;
+ const rawTitle=toSimple(i.title||'未返回标题'),shortTitle=rawTitle.replace(/#[^\s#]+/gu,'').trim()||rawTitle,ad=intelIsAd(i),saved=rows.some(r=>r.id===i.id&&!r.payload?.archived),promoted=intelPromotedTask(i.id);
+ const ch=intelResolveChannel(i),cm=intelChannelMeta(ch);
+ const metric=k=>{const m=reachMetricObservation(i,k);return m.value===null?'未返回':(m.approximate?'约':'')+m.value.toLocaleString('zh-CN');};
+ return `<article class="intel-card intel-item intel-media-item ${ad?'intel-ad':''} ${saved?'is-saved':''} ${promoted?'is-promoted':''}" data-intel-saved="${saved}">
+  <div class="intel-card-head">
+   <div class="intel-card-badges">
+    <span class="badge ${cm.color}">${esc(cm.short)}</span>
+    <span class="intel-topic-tag">${esc(i.platform==='YouTube'?'YouTube Shorts':i.platform||'样本')} · ${ad?'广告资料库':'视频样本'}</span>
+   </div>
+   <div class="intel-card-source"><span>${esc(i.author&&i.author!=='作者未返回'?toSimple(i.author):'作者待核实')}</span></div>
+  </div>
+  <h3 class="intel-card-title">${esc(shortTitle)}</h3>
+  ${intelMediaMetricsPills(i)}
+  <details class="intel-detail">
+   <summary>查看原始指标与说明</summary>
+   <div class="intel-detail-body">
+    <p>原始标题：${esc(rawTitle)}</p>
+    <p>来源：${esc(i.provider||i._provider)}<br>作者 / 广告主：${esc(i.author||'未返回')}</p>
+    ${ad?`<p>资料库编号：${esc(i.adId||'未返回')}<br>投放状态：${esc(i.adStatus||'未返回')}<br>开始投放：${esc(i.startedAt||'未返回')}<br>形式：${esc(i.format||'未返回')} · CTA：${esc(i.cta||'未返回')}</p>`:`<p>播放 ${metric('views')} · 点赞 ${metric('likes')}<br>评论 ${metric('comments')} · 分享 ${metric('shares')}</p><p>原始指标：${esc(JSON.stringify(i.rawMetrics||{}))}</p>`}
+    <p>发布时间：${esc(i.publishedAt?intelDate(i.publishedAt):'未返回')} · 采集时间：${esc(intelDate(i.collectedAt))}</p>
+    <p>${esc(i.angle||'内容与实际效果待核实。')}</p>
+   </div>
+  </details>
+  <footer class="intel-item-footer intel-card-footer">
+   <div class="intel-card-primary-actions">
+    ${promoted?`<span class="badge green">✓ 已转选题</span><button type="button" class="quiet button-small" data-open="${esc(promoted.id)}">查看脚本 ↗</button>`:`<button type="button" class="button-small" data-media-promote="${esc(i.id)}">＋ 一键转选题</button>`}
+   </div>
+   <div class="intel-card-secondary-actions">
+    <button class="intel-save ${saved?'is-saved':''}" data-${i._provider}-save="${esc(i.id)}" aria-label="${saved?'已收藏':'收藏'}：${esc(i.title)}" ${saved?'disabled':''}>${saved?'已收藏':'收藏'}</button>
+    ${intelLink(i.url,ad?'查看广告':'查看视频')}
+    <button type="button" class="quiet button-small" data-signal-ignore="${esc(i.id)}">忽略</button>
+   </div>
+  </footer>
+ </article>`;
 }
 
 function intelVideoCover(i){
@@ -47,17 +212,44 @@ function intelVideoCover(i){
  return '<div class="intel-video-cover"><span class="intel-video-cover-placeholder">'+(cover?'封面加载中':'暂无封面')+'</span>'+(cover?'<img src="'+esc(cover)+'" alt="'+esc(toSimple(i.title||'视频')+'的封面')+'" loading="lazy" decoding="async" referrerpolicy="no-referrer" width="128" height="96" data-video-cover>':'')+'</div>';
 }
 document.addEventListener('load',e=>{if(e.target?.hasAttribute?.('data-video-cover'))e.target.parentElement.querySelector('.intel-video-cover-placeholder').hidden=true;},true);
-// Image errors do not bubble; capture them without inline event handlers.
 document.addEventListener('error',e=>{if(!e.target?.hasAttribute?.('data-video-cover'))return;const image=e.target;image.parentElement.querySelector('.intel-video-cover-placeholder').textContent='封面暂不可用';image.remove();},true);
-// Reading layout for the full video list; overview and ad cards retain their existing layout.
+
 function intelVideoRow(i,index){
  const rawTitle=toSimple(i.title||'未返回标题'),title=rawTitle.replace(/#[^\s#]+/gu,'').trim()||rawTitle,saved=rows.some(r=>r.id===i.id&&!r.payload.archived),platform=i.platform==='YouTube'?'YouTube Shorts':i.platform||'平台待核实';
  const author=i.author&&!['作者未返回','未返回','未知'].includes(i.author)?toSimple(i.author):'';
+ const promoted=intelPromotedTask(i.id),ch=intelResolveChannel(i),cm=intelChannelMeta(ch);
  const metric=k=>{const m=reachMetricObservation(i,k);return m.value===null?'未返回':(m.approximate?'约':'')+m.value.toLocaleString('zh-CN');};
- return '<article class="intel-video-row '+(saved?'is-saved':'')+'" data-intel-saved="'+saved+'"><span class="intel-video-number" aria-label="列表序号 '+(index+1)+'">'+String(index+1).padStart(2,'0')+'</span>'+intelVideoCover(i)+'<div class="intel-video-copy"><div class="intel-video-source"><span>'+esc(platform)+'</span>'+(author?'<span class="intel-video-author">'+esc(author)+'</span>':'')+'</div><details class="intel-video-detail"><summary><h3>'+esc(title)+'</h3><span class="intel-video-detail-toggle">详情 <span aria-hidden="true">⌄</span></span></summary><div class="intel-video-detail-body"><p><strong>原始标题</strong><br>'+esc(rawTitle)+'</p><p>来源：'+esc(i.provider||i._provider||'来源待核实')+'<br>作者：'+esc(i.author||'未返回')+'</p><p>播放 '+metric('views')+' · 点赞 '+metric('likes')+'<br>评论 '+metric('comments')+' · 分享 '+metric('shares')+'</p><p>发布时间：'+esc(i.publishedAt?intelDate(i.publishedAt):'未返回')+'<br>采集时间：'+esc(intelDate(i.collectedAt))+'</p><p>原始指标：'+esc(JSON.stringify(i.rawMetrics||{}))+'</p><p>'+esc(i.angle||'原始样本；画面与实际效果待核实。')+'</p></div></details></div><div class="intel-video-actions">'+intelLink(i.url,'查看视频')+'<button class="intel-save '+(saved?'is-saved':'')+'" data-'+i._provider+'-save="'+esc(i.id)+'" aria-label="'+(saved?'已收藏':'收藏')+'：'+esc(i.title)+'" '+(saved?'disabled':'')+'>'+(saved?'已收藏':'收藏')+'</button></div></article>';
+ return '<article class="intel-video-row '+(saved?'is-saved':'')+(promoted?' is-promoted':'')+'" data-intel-saved="'+saved+'"><span class="intel-video-number mono" aria-label="列表序号 '+(index+1)+'">'+String(index+1).padStart(2,'0')+'</span>'+intelVideoCover(i)+'<div class="intel-video-copy"><div class="intel-video-source"><span class="badge '+cm.color+'">'+esc(cm.short)+'</span><span>'+esc(platform)+'</span>'+(author?'<span class="intel-video-author">'+esc(author)+'</span>':'')+'</div><div class="intel-video-metrics"><span class="intel-metric-pill mono">播放 '+esc(metric('views'))+'</span><span class="intel-metric-pill mono">点赞 '+esc(metric('likes'))+'</span><span class="intel-metric-pill mono">评论 '+esc(metric('comments'))+'</span></div><details class="intel-video-detail"><summary><h3>'+esc(title)+'</h3><span class="intel-video-detail-toggle">详情 <span aria-hidden="true">⌄</span></span></summary><div class="intel-video-detail-body"><p><strong>原始标题</strong><br>'+esc(rawTitle)+'</p><p>来源：'+esc(i.provider||i._provider||'来源待核实')+'<br>作者：'+esc(i.author||'未返回')+'</p><p>播放 '+metric('views')+' · 点赞 '+metric('likes')+'<br>评论 '+metric('comments')+' · 分享 '+metric('shares')+'</p><p>发布时间：'+esc(i.publishedAt?intelDate(i.publishedAt):'未返回')+'<br>采集时间：'+esc(intelDate(i.collectedAt))+'</p><p>原始指标：'+esc(JSON.stringify(i.rawMetrics||{}))+'</p><p>'+esc(i.angle||'原始样本；画面与实际效果待核实。')+'</p></div></details></div><div class="intel-video-actions">'+(promoted?'<span class="badge green">✓ 已转选题</span><button type="button" class="quiet button-small" data-open="'+esc(promoted.id)+'">查看脚本 ↗</button>':'<button type="button" class="button-small" data-media-promote="'+esc(i.id)+'">＋ 一键转选题</button>')+intelLink(i.url,'查看视频')+'<div class="intel-video-subactions"><button class="intel-save '+(saved?'is-saved':'')+'" data-'+i._provider+'-save="'+esc(i.id)+'" aria-label="'+(saved?'已收藏':'收藏')+'：'+esc(i.title)+'" '+(saved?'disabled':'')+'>'+(saved?'已收藏':'收藏')+'</button><button type="button" class="quiet button-small" data-signal-ignore="'+esc(i.id)+'">忽略</button></div></div></article>';
 }
 
-// Recent intelligence is selected by publication date, never by collection time or inferred heat.
+function intelSavedCard(i){
+ const saved=!!i.payload?.signalType,promoted=intelPromotedTask(i.id);
+ const ch=intelResolveChannel(i),cm=intelChannelMeta(ch),tag=intelResolveTopicTag(i);
+ const excerpt=intelCleanExcerpt(i.payload?.notes||'',i.payload?.title);
+ return `<article class="intel-card intel-item ${saved?'is-saved':''} ${promoted?'is-promoted':''}" data-intel-saved="${saved}">
+  <div class="intel-card-head">
+   <div class="intel-card-badges">
+    <span class="badge ${cm.color}">${esc(cm.short)}</span>
+    <span class="intel-topic-tag">${saved?'已收藏线索':'我的灵感'} · ${esc(tag)}</span>
+   </div>
+   <div class="intel-card-source"><span>${esc(inspirationOrigin(i.payload).label)}</span><span class="mono">${esc(i.day||'')}</span></div>
+  </div>
+  <h3 class="intel-card-title">${esc(toSimple(i.payload?.title||''))}</h3>
+  ${excerpt?`<p class="intel-excerpt">${esc(excerpt)}</p>`:''}
+  <details class="intel-detail"><summary>查看完整记录与来源</summary><div class="intel-detail-body"><p>${esc(toSimple(i.payload?.notes||''))}</p>${safeLink(i.payload?.source)}</div></details>
+  <footer class="intel-item-footer intel-card-footer">
+   <div class="intel-card-primary-actions">
+    ${promoted?`<span class="badge green">✓ 已转选题</span><button type="button" class="quiet button-small" data-open="${esc(promoted.id)}">查看脚本 ↗</button>`:`<button type="button" class="button-small" data-signal-promote="${esc(i.id)}">＋ 一键转选题</button>`}
+   </div>
+   <div class="intel-card-secondary-actions">
+    <button type="button" class="quiet button-small" data-edit-record="${esc(i.id)}">编辑</button>
+    ${saved?`<button type="button" class="quiet button-small" data-signal-unsave="${esc(i.id)}">取消收藏</button>`:''}
+   </div>
+  </footer>
+ </article>`;
+}
+
+// Recent intelligence brief helpers retained for Home overview compatibility.
 function intelBriefDay(value){const time=Date.parse(value);return Number.isFinite(time)?new Date(time+8*3600000).toISOString().slice(0,10):null;}
 function intelHeadlineKey(item){let title=toSimple(String(item.title||''));if(item.publisher&&title.endsWith(' - '+toSimple(item.publisher)))title=title.slice(0,-toSimple(item.publisher).length-3);return title.toLowerCase().replace(/[\s\p{P}]/gu,'');}
 function intelTopicLabel(item){const title=toSimple(String(item.title||''));return [
@@ -77,7 +269,7 @@ function intelBriefExcerpt(item){let text=toSimple(String(item.summary||'')).tri
 function intelCreativeLeads(compact=false){
  const raw=compact?signalFeed.items:[...intelSignals('web'),...intelSignals('news'),...intelSignals('discussion')];
  const media=compact?[...reachFeed.items,...socialFeed.items]:intelMedia();
- const list=buildCreativeLeads([...inspirations().filter(i=>compact||(intelMatches(i.payload)&&intelLaneMatch(i.payload.channel))),...raw,...media],{ignored:settings().ignoredSignals||[]});
+ const list=buildCreativeLeads([...inspirations().filter(i=>compact||(intelMatches(i.payload)&&intelLaneMatch(i))),...raw,...media],{ignored:settings().ignoredSignals||[]});
  return compact?list:list.filter(l=>intelLaneMatch(l.channel));
 }
 function intelCreativeCard(lead){
@@ -89,63 +281,403 @@ function intelBriefPanel(compact=false){
  return '<section class="intel-brief creative-focus '+(compact?'intel-brief-compact':'')+'" '+(compact?'data-home-intelligence ':'')+'aria-label="创作线索重点"><header class="intel-brief-heading"><div><span class="intel-brief-kicker">翡翠情报 · 创作优先</span><h2>值得做的创作线索<span>先看问题、画面与制作条件</span></h2></div><button class="quiet" data-intel-open="creative">查看全部线索 ↗</button></header><div class="creative-group-tags">'+creativeLeadGroups.map(g=>'<span>'+g.label+' <b>'+leads.filter(l=>l.kind===g.id).length+'</b></span>').join('')+'</div>'+(shown.length?'<div class="creative-lead-grid">'+shown.map(intelCreativeCard).join('')+'</div>':'<div class="intel-brief-empty"><strong>'+(signalLoading?'正在读取创作线索…':'暂无匹配的创作线索')+'</strong><p>补充客户问题、现场观察或已看过的视频参考，核实后再策划。</p><button data-action="quick">＋ 记录灵感</button></div>')+'<div class="intel-brief-note"><span>按观众问题、可拍工艺、故事场景、解压参考排序</span><span>规则建议 · 正文与画面待核实</span></div></section>';
 }
 function homeIntelligencePanel(){if(!signalInterfaceReady)return '';if(!signalAttempted)queueMicrotask(()=>loadSignals());if(!reachLoaded){reachLoaded=true;queueMicrotask(loadReach);}if(!socialLoaded){socialLoaded=true;queueMicrotask(loadSocial);}return intelBriefPanel(true);}
-function refreshSignalSurface(){if(view==='inspiration'){if(typeof patchSlot==='function'&&patchSlot('[data-slot="signals-body"]',signalsBodyHtml()))return;render();}else if(view==='home'){const panel=document.querySelector('[data-home-intelligence]');if(panel)panel.outerHTML=homeIntelligencePanel();}}
 
-function intelSavedCard(i){const saved=!!i.payload.signalType,promoted=intelPromotedTask(i.id);return `<article class="intel-item ${saved?'is-saved':''} ${promoted?'is-promoted':''}" data-intel-saved="${saved}"><div class="intel-meta"><span ${saved?'class="intel-collection-state"':''}>${saved?'已收藏 · ':''}${esc(inspirationOrigin(i.payload).label)}</span><span>${esc(i.day||'')}</span></div><h3>${esc(toSimple(i.payload.title))}</h3><p class="intel-excerpt">${esc(toSimple(i.payload.notes||''))}</p><details class="intel-detail"><summary>查看记录与来源</summary><div class="intel-detail-body"><p>${esc(toSimple(i.payload.notes||''))}</p>${safeLink(i.payload.source)}</div></details><div class="intel-item-footer">${promoted?`<div class="actions"><span class="badge green">已转选题</span><button type="button" class="quiet button-small" data-open="${esc(promoted.id)}">查看脚本 ↗</button></div>`:`<button type="button" data-signal-promote="${esc(i.id)}">一键转选题</button>`}<div><button class="quiet" data-edit-record="${esc(i.id)}">编辑</button>${['news','web','discussion'].includes(i.payload.signalType)?`<button class="quiet" data-signal-unsave="${esc(i.id)}">取消收藏</button>`:''}</div></div></article>`;}
-function intelModule(title,key,count,body,sub='',foot=''){
- return `<section class="intel-module" aria-label="${esc(title)}"><header class="intel-module-head"><h2>${esc(title)}<span class="intel-count mono">${count}</span></h2><button data-signal-tab="${key}" aria-label="查看全部${esc(title)}">查看全部 ↗</button></header><div class="intel-module-body">${sub?`<p class="intel-module-sub">${esc(sub)}</p>`:''}${body}${foot?`<p class="intel-module-foot">${esc(foot)}</p>`:''}</div></section>`;
+function refreshSignalSurface(){
+ if(view==='inspiration'){
+  if(typeof patchSlot==='function'){
+   patchSlot('[data-slot="signals-tabs"]',intelTabBarHtml());
+   if(patchSlot('[data-slot="signals-body"]',signalsBodyHtml()))return;
+  }
+  render();
+ }else if(view==='home'){
+  const panel=document.querySelector('[data-home-intelligence]');
+  if(panel)panel.outerHTML=homeIntelligencePanel();
+ }
 }
+
 function intelLaneOptions(){
  if(typeof channels!=='undefined'&&channels)return [['all','全部产线'],...Object.entries(channels).map(([k,c])=>[k,c.short])];
  return [['all','全部产线'],['factory','真实拍摄'],['calm','翡翠故事'],['ads','解压视频']];
 }
-function intelFilters(){
- return `<div class="intel-filters intel-filterbar"><div class="filters intel-lane-pills" role="group" aria-label="情报产线筛选">${intelLaneOptions().map(([k,l])=>`<button type="button" data-signal-lane="${k}" class="${signalLane===k?'selected':''}" aria-pressed="${signalLane===k}">${l}</button>`).join('')}</div><div class="intel-local-search"><span aria-hidden="true">⌕</span><input type="search" data-local-search="signals" aria-label="局部搜索情报" placeholder="搜索情报标题、来源…" value="${esc(query)}"></div><div class="actions intel-filter-selects"><label><span class="sr-only">检索范围</span><select aria-label="检索范围" class="${signalRegion!=='all'?'intel-filter-active':''}" data-signal-region><option value="all">全部所选地区</option>${Object.entries(signalRegionLabels).map(([k,v])=>`<option value="${k}" ${signalRegion===k?'selected':''}>${v}</option>`).join('')}</select></label><label><span class="sr-only">语言</span><select aria-label="语言" class="${signalLanguage!=='all'?'intel-filter-active':''}" data-signal-language><option value="all">全部语言</option>${Object.entries(signalLanguageLabels).map(([k,v])=>`<option value="${k}" ${signalLanguage===k?'selected':''}>${v}</option>`).join('')}</select></label><select aria-label="线索排序" class="${signalSort!=='relevance'?'intel-filter-active':''}" data-signal-sort><option value="relevance" ${signalSort==='relevance'?'selected':''}>相关度优先</option><option value="latest" ${signalSort==='latest'?'selected':''}>发布时间最新</option></select><button class="quiet" data-signal-tab="sources">${signalLoading?'正在更新…':'来源状态 ↗'}</button></div></div>`;
-}
-function intelSources(){return `<div class="intel-source-detail"><h2>来源状态与检索范围</h2><p>地区：${esc((signalFeed.config?.regions||[]).map(k=>signalRegionLabels[k]).join('、')||'尚未取得')}<br>关键词：${esc((signalFeed.config?.keywords||[]).join('、'))}</p>${(signalFeed.sources||[]).map(s=>`<div class="list-row"><strong>${esc(s.name)}</strong><small>${esc(s.status)} · ${Number(s.count)||0} 条相关结果</small></div>`).join('')}<p class="caption">常规新闻采集已停用，保留定向创作检索。打开页面时每5分钟检查缓存；检索地区不等于内容实际地区。</p><div class="actions"><button data-signals-config>检索设置</button><button data-signal-tab="manage">采集管理</button>${(settings().ignoredSignals||[]).length?'<button data-signal-reset-ignore>重新显示已忽略线索</button>':''}</div></div>`;}
-function signalsBodyHtml(){
- const news=intelSignals('news'),today=news.filter(i=>i.date===TODAY),web=intelSignals('web'),discussion=intelSignals('discussion'),media=intelMedia(),videos=media.filter(i=>!intelIsAd(i)),ads=media.filter(intelIsAd),manual=inspirations().filter(i=>!i.payload.signalType&&intelMatches(i.payload)&&intelLaneMatch(i.payload.channel)),saved=inspirations().filter(i=>i.payload.signalType&&intelMatches(i.payload)&&intelLaneMatch(i.payload.channel));
- const errors=[signalError,...(signalFeed.errors||[])].filter(Boolean),loading=signalLoading&&!signalFeed.updatedAt;
- const empty=()=>intelEmpty(query||signalRegion!=='all'||signalLanguage!=='all'||signalLane!=='all'?'没有符合筛选条件的线索。':'暂未取得线索，可查看来源状态。',loading);
- let body='';
- if(signalTab==='overview'){
-  body=intelBriefPanel()+`<div class="intel-dashboard"><div class="intel-main-grid">${intelModule('网页线索','web',web.length,web.slice(0,2).map(intelSignalCard).join('')||empty(),'公开网页与定向检索 · 内容待核实')}${intelModule('短视频参考','video',videos.length,intelPreviewVideos(videos).map(intelMediaCard).join('')||intelEmpty(reachError||socialError||'暂无视频样本，可在采集管理中搜索或手动登记。'),'TikTok / YouTube Shorts 等 · 本地缓存样本','指标仅展示实际返回的数据；搜索样本不代表全平台热榜。')}${intelModule('消费者讨论','discussion',discussion.length,discussion.slice(0,2).map(intelSignalCard).join('')||intelCollectionStatus('discussion'))}${intelModule('广告参考','ads',ads.length,ads.slice(0,2).map(intelMediaCard).join('')||intelEmpty('暂无广告样本，可在采集管理中查看来源状态。'),'Facebook 广告资料库 · 本地缓存样本','广告存在不代表有效投放，文案不作为产品事实。')}</div><aside class="intel-rail">${intelModule('国内线索','domestic',[...news,...web,...discussion].filter(i=>i.sourceGroup==='domestic').length,[...news,...web,...discussion].filter(i=>i.sourceGroup==='domestic').slice(0,2).map(intelSignalCard).join('')||intelCollectionStatus('domestic'),'国内媒体 · 公众号公开索引 · 近30日参考与热搜','热搜仅作选题线索，不等于视频样本或播放数据。')}${intelModule('我的灵感','manual',manual.length,(manual.slice(0,2).map(intelSavedCard).join('')||'<div class="intel-empty"><strong>记下现场的一个发现</strong><p>客户反馈、市场观察，或一段值得拍的动作。</p><button data-action="quick">＋ 记录灵感</button></div>')+`<button class="intel-saved-link" data-signal-tab="saved">已收藏线索 <span>${saved.length} 条 · 查看 ↗</span></button>`)}<section class="intel-module"><header class="intel-module-head"><h2>采集与来源</h2></header><div class="intel-module-body"><div class="intel-source-row"><span>网页与定向线索</span><button data-signal-tab="sources">${errors.length?'部分来源异常':'查看状态'} ↗</button></div><div class="intel-source-row"><span>Agent-Reach</span><small>${reachError?'连接未取得':reachFeed.busy?'搜索中':reachFeed.errors?.length?'上次有失败':'本地采集'}</small></div><div class="intel-source-row"><span>Apify</span><small>${socialError?'暂不可用':socialFeed.configured?'备用采集':'未配置'}</small></div><button class="intel-manage" data-signal-tab="manage">打开采集管理 →</button><p class="intel-module-foot">连接状态、错误记录和采集参数集中管理。</p></div></section></aside></div>`;
- }else if(signalTab==='creative'){body='<p class="caption">方向为规则建议；核实依据、补齐素材后再转为选题。</p><div class="creative-lead-grid">'+(intelCreativeLeads().map(intelCreativeCard).join('')||intelEmpty('暂无匹配的创作线索，请补充客户问题或现场观察。'))+'</div>';}else if(signalTab==='manage'){body=socialPanel();}
- else if(signalTab==='sources'){body=intelSources();}
- else if(['video','ads'].includes(signalTab)){
-  const isAd=signalTab==='ads',list=isAd?ads:videos,platforms=[...new Set(list.map(i=>i.platform))];
-  const shown=list.filter(i=>socialPlatform==='all'||i.platform===socialPlatform);
-  body=`<div class="intel-detail-toolbar"><label>平台 <select id="social-platform" class="${socialPlatform!=='all'?'intel-filter-active':''}"><option value="all" ${socialPlatform==='all'?'selected':''}>全部平台</option>${platforms.map(p=>`<option ${socialPlatform===p?'selected':''}>${esc(p)}</option>`).join('')}</select></label><span class="caption">${shown.length} 条 · 按采集时间排列${isAd?'，不跨平台比较热度':'；序号仅用于定位'}</span><div class="actions"><button data-signal-tab="manage">采集管理与指标排序</button><button data-video-signal>登记视频线索</button></div></div><div class="${isAd?'intel-full-list':'intel-video-list'}">${(isAd?shown.map(intelMediaCard):shown.map(intelVideoRow)).join('')||intelEmpty('没有符合条件的样本。请调整搜索词，或检查采集状态。')}</div>${!isAd?`<h2 class="intel-subheading">手动登记的视频线索</h2><div class="intel-full-list">${inspirations().filter(i=>i.payload.signalType==='video'&&!i.payload.provider&&intelMatches(i.payload)&&intelLaneMatch(i.payload.channel)).map(intelSavedCard).join('')||intelEmpty('尚未手动登记视频线索。')}</div>`:''}`;
- }else{
-  const personal=['manual','saved'].includes(signalTab),list=signalTab==='manual'?manual:signalTab==='saved'?saved:signalTab==='domestic'?[...news,...web,...discussion].filter(i=>i.sourceGroup==='domestic'):signalTab==='web'?web:signalTab==='discussion'?discussion:signalTab==='today'?today:news;
-  body=`<div class="intel-detail-toolbar"><span class="caption">${list.length} 条线索</span>${['today','recent'].includes(signalTab)?`<div class="actions"><button data-signal-tab="today" ${signalTab==='today'?'aria-pressed="true"':''}>今日 ${today.length}</button><button data-signal-tab="recent" ${signalTab==='recent'?'aria-pressed="true"':''}>最近7日 ${news.length}</button></div>`:''}</div><div class="intel-full-list">${list.map(personal?intelSavedCard:intelSignalCard).join('')||(['domestic','discussion'].includes(signalTab)?intelCollectionStatus(signalTab):empty())}</div>`;
+
+function intelUnifiedFeed(){
+ const seenKeys=new Set(),seenUrls=new Set(),entries=[];
+ const normTitle=t=>toSimple(String(t||'')).toLowerCase().replace(/[\s\p{P}]/gu,'');
+ const pushEntry=(renderKind,item,rawId,rawTitle,rawUrl,ch,dateVal,kind)=>{
+  const tk=normTitle(rawTitle),uk=rawUrl?String(rawUrl).split('#')[0]:'';
+  if((uk&&seenUrls.has(uk))||(tk&&seenKeys.has(tk)))return;
+  if(signalOnlyUnconverted&&intelPromotedTask(rawId))return;
+  if(signalCreativeKind!=='all'&&kind!==signalCreativeKind)return;
+  if(uk)seenUrls.add(uk);if(tk)seenKeys.add(tk);
+  entries.push({renderKind,item,id:rawId,title:rawTitle,channel:ch,kind:kind||'other',dateVal:dateVal||''});
+ };
+ for(const r of inspirations().filter(i=>!i.payload?.signalType&&intelMatches(i.payload)&&intelLaneMatch(i))){
+  pushEntry('saved',r,r.id,r.payload?.title,r.payload?.source,intelResolveChannel(r),r.day||'',typeof creativeLeadKind==='function'?creativeLeadKind(r):null);
  }
- return `${errors.length?`<div class="intel-error" role="status">部分线索来源未更新，已有结果保留。<details><summary>查看原因</summary><p>${esc(errors.join('；'))}</p></details></div>`:''}${body}`;
+ for(const s of intelSignals(null)){
+  pushEntry('signal',s,s.id,s.title,s.url,intelResolveChannel(s),s.publishedAt||s.collectedAt||'',typeof creativeLeadKind==='function'?creativeLeadKind(s):null);
+ }
+ for(const m of intelMedia().filter(i=>!intelIsAd(i)&&intelLaneMatch(i))){
+  const kind=typeof creativeLeadKind==='function'?creativeLeadKind(m):null;
+  if(!kind)continue;
+  pushEntry('media',m,m.id,m.title,m.url,intelResolveChannel(m),m.publishedAt||m.collectedAt||'',kind);
+ }
+ if(signalSort==='latest'){
+  entries.sort((a,b)=>String(b.dateVal||'').localeCompare(String(a.dateVal||'')));
+ }else{
+  entries.sort((a,b)=>{
+   const rank=e=>(e.renderKind==='saved'?3:e.kind!=='other'?2:1);
+   return rank(b)-rank(a)||String(b.dateVal||'').localeCompare(String(a.dateVal||''));
+  });
+ }
+ return entries;
 }
+
+function intelPainItems(){
+ const hidden=new Set(settings().ignoredSignals||[]),seen=new Set(),out=[];
+ const add=(renderKind,item,id,title,url,dateVal)=>{
+  const k=toSimple(String(title||'')).toLowerCase().replace(/[\s\p{P}]/gu,'');
+  if(!k||seen.has(k))return;
+  if(signalOnlyUnconverted&&intelPromotedTask(id))return;
+  const tag=intelResolveTopicTag(item);
+  if(signalPainTheme!=='all'&&tag!==signalPainTheme)return;
+  seen.add(k);out.push({renderKind,item,id,tag,dateVal:dateVal||''});
+ };
+ for(const r of inspirations().filter(i=>!i.payload?.archived&&!hidden.has(i.id)&&(i.payload?.origin==='customer'||intelResolveTopicTag(i)==='真假与鉴定'||intelResolveTopicTag(i)==='选购与避坑')&&intelMatches(i.payload)&&intelLaneMatch(i))){
+  add('saved',r,r.id,r.payload?.title,r.payload?.source,r.day||'');
+ }
+ for(const s of intelSignals('discussion')){
+  add('signal',s,s.id,s.title,s.url,s.publishedAt||s.collectedAt||'');
+ }
+ for(const s of intelSignals('web').filter(i=>['真假与鉴定','选购与避坑','定制与圈口'].includes(intelResolveTopicTag(i))||/[?？]|投诉|维权|避坑|真假/.test(toSimple(i.title||'')))){
+  add('signal',s,s.id,s.title,s.url,s.publishedAt||s.collectedAt||'');
+ }
+ return out;
+}
+
+function intelHealthSummary(){
+ const errs=[signalError,...(signalFeed.errors||[])].filter(Boolean);
+ const srcCount=(signalFeed.sources||[]).filter(s=>(Number(s.count)||0)>0).length;
+ const mediaCount=intelMedia().length;
+ if(signalLoading)return {tone:'amber',label:'正在更新情报源…'};
+ if(errs.length)return {tone:'amber',label:`部分来源待检查 (${errs.length})`};
+ return {tone:'green',label:`${srcCount} 个文字源 · ${mediaCount} 条样本`};
+}
+
+function intelTabBarHtml(){
+ const grp=intelActiveFeedGroup();
+ const overviewCount=intelUnifiedFeed().length;
+ const painCount=intelPainItems().length;
+ const mediaCount=intelMedia().filter(i=>intelLaneMatch(i)&&(!signalOnlyUnconverted||!intelPromotedTask(i.id))).length;
+ const savedCount=inspirations().filter(i=>intelMatches(i.payload)&&intelLaneMatch(i)&&(!signalOnlyUnconverted||!intelPromotedTask(i.id))).length;
+ const health=intelHealthSummary();
+ const tab=(id,label,count,active)=>`<button type="button" role="tab" aria-selected="${active}" class="intel-tab ${active?'is-active':''}" data-signal-tab="${id}"><span>${label}</span>${count!==null?`<span class="intel-tab-count mono">${count}</span>`:''}</button>`;
+ return `<nav class="intel-tabs" role="tablist" aria-label="翡翠情报分类导航">
+  ${tab('overview','精选线索',overviewCount,grp==='overview')}
+  ${tab('discussion','消费者痛点',painCount,grp==='discussion')}
+  ${tab('video','视频与广告',mediaCount,grp==='video')}
+  ${tab('saved','我的灵感库',savedCount,grp==='saved')}
+  <button type="button" role="tab" aria-selected="${grp==='manage'}" class="intel-tab intel-tab-manage ${grp==='manage'?'is-active':''}" data-signal-tab="manage">
+   <span class="intel-health-dot is-${health.tone}" aria-hidden="true"></span>
+   <span>来源与采集</span>
+  </button>
+ </nav>`;
+}
+
+function intelFilters(){
+ const grp=intelActiveFeedGroup();
+ return `<div class="intel-filters intel-filterbar">
+  <div class="filters intel-lane-pills" role="group" aria-label="情报产线筛选">${intelLaneOptions().map(([k,l])=>`<button type="button" data-signal-lane="${k}" class="${signalLane===k?'selected':''}" aria-pressed="${signalLane===k}">${l}</button>`).join('')}</div>
+  <div class="intel-local-search"><span aria-hidden="true">⌕</span><input type="search" data-local-search="signals" aria-label="局部搜索情报" placeholder="搜索标题、痛点、来源…" value="${esc(query)}"></div>
+  <div class="actions intel-filter-selects">
+   <button type="button" class="intel-toggle-pill ${signalOnlyUnconverted?'is-active':''}" data-signal-unconverted aria-pressed="${signalOnlyUnconverted}">仅看未转化</button>
+   ${grp!=='video'?`<label><span class="sr-only">语言</span><select aria-label="语言" class="${signalLanguage!=='all'?'intel-filter-active':''}" data-signal-language><option value="all">全部语言</option>${Object.entries(signalLanguageLabels).map(([k,v])=>`<option value="${k}" ${signalLanguage===k?'selected':''}>${v}</option>`).join('')}</select></label>
+   <select aria-label="线索排序" class="${signalSort!=='relevance'?'intel-filter-active':''}" data-signal-sort><option value="relevance" ${signalSort==='relevance'?'selected':''}>综合优先</option><option value="latest" ${signalSort==='latest'?'selected':''}>最新发布</option></select>`:''}
+  </div>
+ </div>`;
+}
+
+function intelSources(){
+ const allSources=signalFeed.sources||[];
+ const primarySources=allSources.filter(s=>(Number(s.count)||0)>0||/已连接/.test(s.status||''));
+ const quietSources=allSources.filter(s=>!primarySources.includes(s));
+ const ignoredCount=(settings().ignoredSignals||[]).length;
+ return `<div class="intel-source-detail">
+  <div class="intel-source-head">
+   <div>
+    <h2>来源状态与检索词</h2>
+    <p class="caption">关键词：${esc((signalFeed.config?.keywords||[]).join('、'))} · 覆盖语言：${esc((signalFeed.config?.languages||[]).map(l=>signalLanguageLabels[l]||l).join('、')||'全部')}</p>
+   </div>
+   <div class="actions">
+    <button type="button" data-signals-config>检索设置</button>
+    ${ignoredCount?`<button type="button" class="quiet" data-signal-reset-ignore>恢复已忽略线索 (${ignoredCount})</button>`:''}
+   </div>
+  </div>
+  <div class="intel-source-list">${primarySources.map(s=>`<div class="list-row"><strong>${esc(s.name)}</strong><small class="mono">${esc(s.status)} · ${Number(s.count)||0} 条</small></div>`).join('')||'<p class="caption">暂无活跃检索源记录。</p>'}</div>
+  ${quietSources.length?`<details class="intel-quiet-sources"><summary>低频 / 已停用来源（${quietSources.length}）</summary><div class="intel-source-list">${quietSources.map(s=>`<div class="list-row"><strong>${esc(s.name)}</strong><small>${esc(s.status)} · ${Number(s.count)||0} 条</small></div>`).join('')}</div></details>`:''}
+  <p class="caption" style="margin-top:14px">公开检索仅用于创作参考；使用前请核实原文与适用地区。</p>
+ </div>`;
+}
+
+function intelRenderUnifiedEntry(e){
+ if(e.renderKind==='saved')return intelSavedCard(e.item);
+ if(e.renderKind==='media')return intelMediaCard(e.item);
+ return intelSignalCard(e.item);
+}
+
+function signalsBodyHtml(){
+ const grp=intelActiveFeedGroup();
+ const loading=signalLoading&&!signalFeed.updatedAt;
+ const empty=()=>intelEmpty(query||signalRegion!=='all'||signalLanguage!=='all'||signalLane!=='all'||signalOnlyUnconverted?'没有符合当前筛选条件的线索，可清空筛选或切换产线查看。':'暂未取得线索，请点击右上角「刷新信息」或前往「来源与采集」检查配置。',loading);
+ const health=intelHealthSummary();
+ const undoBanner=lastIgnoredSignalId?`<button type="button" class="quiet button-small" data-signal-undo-ignore>↺ 撤销刚才的忽略</button>`:'';
+
+ if(grp==='overview'){
+  const baseItems=(()=>{
+   const prevKind=signalCreativeKind;
+   signalCreativeKind='all';
+   const all=intelUnifiedFeed();
+   signalCreativeKind=prevKind;
+   return all;
+  })();
+  const entries=intelUnifiedFeed();
+  const shown=entries.slice(0,signalFeedLimit);
+  const remain=Math.max(0,entries.length-shown.length);
+  const kindCounts=Object.fromEntries(creativeLeadGroups.map(g=>[g.id,baseItems.filter(e=>e.kind===g.id).length]));
+  const strip=`<div class="intel-summary-strip">
+   <div class="intel-subtabs" role="group" aria-label="按内容类型快速筛选">
+    <button type="button" class="intel-pill ${signalCreativeKind==='all'?'is-active':''}" data-creative-kind="all">全部精选 <span class="mono">${baseItems.length}</span></button>
+    ${creativeLeadGroups.map(g=>`<button type="button" class="intel-pill ${signalCreativeKind===g.id?'is-active':''}" data-creative-kind="${g.id}">${esc(g.label)} <span class="mono">${kindCounts[g.id]||0}</span></button>`).join('')}
+   </div>
+   <div class="actions">
+    ${undoBanner}
+    <button type="button" class="intel-health-pill is-${health.tone}" data-signal-tab="sources" title="查看来源与采集状态"><span class="intel-health-dot is-${health.tone}" aria-hidden="true"></span><span>${esc(health.label)}</span></button>
+   </div>
+  </div>`;
+  const grid=shown.length?`<div class="intel-card-grid">${shown.map(intelRenderUnifiedEntry).join('')}</div>`:empty();
+  const more=remain?`<div class="intel-more-wrap"><button type="button" class="quiet" data-signal-more>展开更多线索（剩余 <span class="mono">${remain}</span> 条）</button></div>`:'';
+  return `${strip}${grid}${more}<p class="intel-compliance-foot">提示：公开摘要与视频样本仅作选题启发，使用前请打开原文核实细节；不以搜索热度代表全平台排名。</p>`;
+ }
+
+ if(grp==='discussion'){
+  const items=intelPainItems();
+  const prevTheme=signalPainTheme;
+  signalPainTheme='all';
+  const allPain=intelPainItems();
+  signalPainTheme=prevTheme;
+  const themeBar=`<div class="intel-summary-strip">
+   <div class="intel-subtabs" role="group" aria-label="按痛点主题筛选">
+    <button type="button" class="intel-pill ${signalPainTheme==='all'?'is-active':''}" data-pain-theme="all">全部主题 <span class="mono">${allPain.length}</span></button>
+    ${signalPainThemes.slice(1).map(t=>{
+     const cnt=allPain.filter(x=>x.tag===t).length;
+     return `<button type="button" class="intel-pill ${signalPainTheme===t?'is-active':''}" data-pain-theme="${esc(t)}">${esc(t)} <span class="mono">${cnt}</span></button>`;
+    }).join('')}
+   </div>
+   <div class="actions">${undoBanner}<button type="button" class="quiet button-small" data-action="quick">＋ 记一条客户疑问</button></div>
+  </div>`;
+  const listHtml=items.length?`<div class="intel-card-grid">${items.map(x=>x.renderKind==='saved'?intelSavedCard(x.item):intelSignalCard(x.item)).join('')}</div>`:(signalPainTheme==='all'?intelCollectionStatus('discussion'):empty());
+  return `${themeBar}${listHtml}<p class="intel-compliance-foot">消费者讨论反映个案体验，核实后作为「真实拍摄」或「翡翠故事」问题切入点。</p>`;
+ }
+
+ if(grp==='video'){
+  const isAd=signalTab==='ads';
+  const mediaAll=intelMedia().filter(i=>intelLaneMatch(i)&&(!signalOnlyUnconverted||!intelPromotedTask(i.id)));
+  const videos=mediaAll.filter(i=>!intelIsAd(i)),ads=mediaAll.filter(intelIsAd);
+  const list=isAd?ads:videos;
+  const platforms=[...new Set(list.map(i=>i.platform).filter(Boolean))];
+  const filtered=list.filter(i=>socialPlatform==='all'||i.platform===socialPlatform);
+  const shown=isAd?filtered:filtered.slice().sort((a,b)=>{
+   if(signalVideoSort==='collectedAt')return String(b.collectedAt||'').localeCompare(String(a.collectedAt||''));
+   return (reachMetricObservation(b,signalVideoSort).value??-1)-(reachMetricObservation(a,signalVideoSort).value??-1);
+  });
+  const manualVideos=inspirations().filter(i=>i.payload?.signalType==='video'&&!i.payload?.provider&&intelMatches(i.payload)&&intelLaneMatch(i)&&(!signalOnlyUnconverted||!intelPromotedTask(i.id)));
+  return `<div class="intel-detail-toolbar">
+   <div class="intel-subtabs" role="group" aria-label="样本类型切换">
+    <button type="button" class="intel-pill ${!isAd?'is-active':''}" data-signal-tab="video">短视频样本 <span class="mono">${videos.length}</span></button>
+    <button type="button" class="intel-pill ${isAd?'is-active':''}" data-signal-tab="ads">竞品广告 <span class="mono">${ads.length}</span></button>
+   </div>
+   <div class="actions">
+    <label>平台 <select id="social-platform" class="${socialPlatform!=='all'?'intel-filter-active':''}"><option value="all" ${socialPlatform==='all'?'selected':''}>全部平台</option>${platforms.map(p=>`<option ${socialPlatform===p?'selected':''}>${esc(p)}</option>`).join('')}</select></label>
+    ${!isAd?`<label>排序 <select data-video-sort class="${signalVideoSort!=='collectedAt'?'intel-filter-active':''}"><option value="views" ${signalVideoSort==='views'?'selected':''}>播放量从高到低</option><option value="likes" ${signalVideoSort==='likes'?'selected':''}>点赞从高到低</option><option value="collectedAt" ${signalVideoSort==='collectedAt'?'selected':''}>最新采集</option></select></label>`:''}
+    ${undoBanner}
+    <button type="button" data-video-signal>＋ 登记视频</button>
+    <button type="button" class="quiet" data-signal-tab="manage">采集管理 ↗</button>
+   </div>
+  </div>
+  <div class="${isAd?'intel-card-grid intel-full-list':'intel-video-list'}">${(isAd?shown.map(intelMediaCard):shown.map(intelVideoRow)).join('')||intelEmpty(reachError||socialError||'没有符合条件的样本，请调整筛选条件或检查采集管理。')}</div>
+  ${!isAd&&manualVideos.length?`<h2 class="intel-subheading">手动登记的视频线索</h2><div class="intel-card-grid intel-full-list">${manualVideos.map(intelSavedCard).join('')}</div>`:''}
+  <p class="intel-compliance-foot">${isAd?'广告样本仅供参考结构与脚本钩子，不以投放状态判断转化效果，切勿照搬承诺文案。':'指标仅展示平台实际返回的数值（缺失显示“未返回”），点击「＋ 一键转选题」即可直接进入策划。'}</p>`;
+ }
+
+ if(grp==='saved'){
+  const allSaved=inspirations().filter(i=>intelMatches(i.payload)&&intelLaneMatch(i));
+  const manualOnly=allSaved.filter(i=>!i.payload?.signalType);
+  const webSaved=allSaved.filter(i=>!!i.payload?.signalType);
+  const unconverted=allSaved.filter(i=>!intelPromotedTask(i.id));
+  const converted=allSaved.filter(i=>!!intelPromotedTask(i.id));
+  let list=allSaved;
+  if(signalSavedFilter==='manual')list=manualOnly;
+  else if(signalSavedFilter==='web')list=webSaved;
+  else if(signalSavedFilter==='unconverted')list=unconverted;
+  else if(signalSavedFilter==='converted')list=converted;
+  if(signalOnlyUnconverted)list=list.filter(i=>!intelPromotedTask(i.id));
+  return `<div class="intel-summary-strip">
+   <div class="intel-subtabs" role="group" aria-label="灵感库状态筛选">
+    <button type="button" class="intel-pill ${signalSavedFilter==='all'?'is-active':''}" data-saved-filter="all">全部 <span class="mono">${allSaved.length}</span></button>
+    <button type="button" class="intel-pill ${signalSavedFilter==='manual'?'is-active':''}" data-saved-filter="manual">手动记录 <span class="mono">${manualOnly.length}</span></button>
+    <button type="button" class="intel-pill ${signalSavedFilter==='web'?'is-active':''}" data-saved-filter="web">已收藏线索 <span class="mono">${webSaved.length}</span></button>
+    <button type="button" class="intel-pill ${signalSavedFilter==='unconverted'?'is-active':''}" data-saved-filter="unconverted">待转化 <span class="mono">${unconverted.length}</span></button>
+    <button type="button" class="intel-pill ${signalSavedFilter==='converted'?'is-active':''}" data-saved-filter="converted">已转选题 <span class="mono">${converted.length}</span></button>
+   </div>
+   <div class="actions"><button type="button" class="primary button-small" data-action="quick">＋ 快速记灵感</button></div>
+  </div>
+  ${list.length?`<div class="intel-card-grid intel-full-list">${list.map(intelSavedCard).join('')}</div>`:'<div class="intel-empty"><strong>还没有匹配的灵感记录</strong><p>把客户问题、现场看到的料子、或收藏的高参考价值视频存到这里，随时一键转入选题池。</p><button type="button" data-action="quick">＋ 快速记灵感</button></div>'}`;
+ }
+
+ // Manage & Sources tab
+ const sub=signalTab==='sources'?'sources':signalManageSub;
+ const errors=[signalError,...(signalFeed.errors||[])].filter(Boolean);
+ return `<div class="intel-detail-toolbar">
+  <div class="intel-subtabs" role="group" aria-label="采集管理子面板">
+   <button type="button" class="intel-pill ${sub==='collector'?'is-active':''}" data-manage-sub="collector">采集工具（Agent-Reach / Apify）</button>
+   <button type="button" class="intel-pill ${sub==='sources'?'is-active':''}" data-manage-sub="sources">来源状态与检索词</button>
+  </div>
+  <div class="actions"><button type="button" class="quiet" data-signals-config>检索设置</button><button type="button" data-signals-refresh ${signalLoading?'disabled':''}>${signalLoading?'正在更新…':'立即刷新文字源'}</button></div>
+ </div>
+ ${errors.length?`<div class="intel-error" role="status">部分来源未更新（已保留上次缓存）：${esc(errors.join('；'))}</div>`:''}
+ ${sub==='sources'?intelSources():(typeof socialPanel==='function'?socialPanel():'<div class="intel-empty">采集面板尚未加载。</div>')}`;
+}
+
 function signalsPage(){
- if(['recent','today'].includes(signalTab))signalTab='creative';
+ if(['recent','today','creative','web','domestic'].includes(signalTab))signalTab='overview';
+ if(signalTab==='manual'){signalTab='saved';signalSavedFilter='manual';}
+ if(signalTab==='sources'){signalTab='manage';signalManageSub='sources';}
  if(!signalAttempted)queueMicrotask(()=>loadSignals());
- if(!reachLoaded){reachLoaded=true;queueMicrotask(loadReach);}if(!socialLoaded){socialLoaded=true;queueMicrotask(loadSocial);}
- const head=`<div class="page-title intel-page-title"><div>${signalTab!=='overview'?'<button class="intel-back" data-signal-tab="overview">← 返回情报总览</button>':''}<h1>${intelTitles[signalTab]||'翡翠情报'}</h1><p>${signalTab==='overview'?'先看线索，再把值得做的内容带入选题池。':signalTab==='manage'?'管理浏览器连接、搜索参数与采集任务。':signalTab==='video'?'先读标题，按需展开详情；核实原片后再作为创作参考。':signalTab==='creative'?'查看来源依据，补齐素材后再发展为选题。':'点击标题展开详情，核实来源后再转为选题。'}</p></div><div class="actions"><button class="quiet" data-signals-config>检索设置</button><button data-signals-refresh ${signalLoading?'disabled':''}>${signalLoading?'正在更新…':'刷新信息'}</button><button class="primary" data-action="quick">＋ 收集灵感</button></div></div>`;
- return `<section class="page intelligence-page">${head}${['overview','creative','recent','today','web','discussion','manual','saved','domestic'].includes(signalTab)?intelFilters():''}<div data-slot="signals-body">${signalsBodyHtml()}</div></section>`;
+ if(!reachLoaded){reachLoaded=true;queueMicrotask(loadReach);}
+ if(!socialLoaded){socialLoaded=true;queueMicrotask(loadSocial);}
+ const grp=intelActiveFeedGroup();
+ const head=`<div class="page-title intel-page-title"><div><h1>${intelTitles[signalTab]||'翡翠情报'}</h1><p>先按产线筛选高价值线索，核实后一步送入选题池。</p></div><div class="actions"><button class="quiet" data-signals-config>检索设置</button><button data-signals-refresh ${signalLoading?'disabled':''}>${signalLoading?'正在更新…':'刷新信息'}</button><button class="primary" data-action="quick">＋ 记灵感</button></div></div>`;
+ return `<section class="page intelligence-page"><div data-slot="signals-tabs">${intelTabBarHtml()}</div>${head}${grp!=='manage'?intelFilters():''}<div data-slot="signals-body">${signalsBodyHtml()}</div></section>`;
 }
 
+function intelSyncSignalsView(){
+ if(typeof patchSlot==='function'){
+  patchSlot('[data-slot="signals-tabs"]',intelTabBarHtml());
+  if(patchSlot('[data-slot="signals-body"]',signalsBodyHtml())){
+   if(typeof syncNavState==='function')syncNavState();
+   return true;
+  }
+ }
+ if(typeof render==='function')render();
+ return false;
+}
 
-document.addEventListener('click',async e=>{const button=e.target.closest('button');if(!button)return;if(button.dataset.signalLane){signalLane=button.dataset.signalLane;if(typeof patchSlot==='function'&&patchSlot('[data-slot="signals-body"]',signalsBodyHtml())){document.querySelectorAll('[data-signal-lane]').forEach(el=>{const on=el.dataset.signalLane===signalLane;el.classList.toggle('selected',on);el.setAttribute('aria-pressed',String(on));});}else render();return;}if(button.dataset.signalTab){signalTab=button.dataset.signalTab;if(['ads','video','manage'].includes(signalTab))socialPlatform='all';render();}if(button.hasAttribute('data-signals-refresh')){loadSignals(true);loadReach();loadSocial();}if(button.dataset.signalSave){const signal=signalFeed.items.find(i=>i.id===button.dataset.signalSave);if(!signal)return;button.disabled=true;try{await storeSignal(signal);if(typeof patchSlot==='function'&&patchSlot('[data-slot="signals-body"]',signalsBodyHtml())){if(typeof syncNavState==='function')syncNavState();}else render();toast('已保存来源，可以转为选题');}catch(err){toast(err.message);button.disabled=false;}}if(button.hasAttribute('data-video-signal'))modal(`<form id="video-signal-form"><h2>登记真实短视频线索</h2><div class="field"><label>标题 / 看到的内容</label><input name="title" required maxlength="200"></div><div class="field"><label>平台</label><select name="platform"><option>Facebook</option><option>TikTok</option><option>YouTube</option></select></div><div class="field"><label>视频链接</label><input name="source" type="url" required></div><div class="field"><label>实际看到的指标与采集日期</label><textarea name="notes" placeholder="例如：播放量未显示；点赞实际值；2026-10-08观察。不要填写推测数据。" required></textarea></div><div class="modal-footer"><button type="button" data-action="close-modal">取消</button><button class="primary">保存线索</button></div></form>`);});
-document.addEventListener('input',e=>{if(e.target.dataset.localSearch!=='signals')return;query=e.target.value;const top=document.querySelector('#search');if(top&&top.value!==query)top.value=query;clearTimeout(e.target._localTimer);e.target._localTimer=setTimeout(()=>{if(typeof patchSlot==='function')patchSlot('[data-slot="signals-body"]',signalsBodyHtml());},160);});
-document.addEventListener('submit',async e=>{if(e.target.id!=='video-signal-form')return;e.preventDefault();const data=Object.fromEntries(new FormData(e.target));try{const url=new URL(data.source);if(url.protocol!=='https:'||!/(^|\.)(facebook\.com|fb\.watch|tiktok\.com|youtube\.com|youtu\.be)$/.test(url.hostname))throw Error('请填写Facebook、TikTok或YouTube的HTTPS链接');const record={id:uid('video-signal'),kind:'inspiration',day:TODAY,payload:{...data,channel:'factory',signalType:'video',collectedAt:new Date().toISOString()}};await saveItem(record);rows.unshift(record);$('#modal').close();signalTab='video';render();}catch(err){toast(err.message);}});
+document.addEventListener('click',async e=>{
+ const button=e.target.closest('button');
+ if(!button)return;
+ if(button.dataset.signalLane){
+  signalLane=button.dataset.signalLane;
+  signalFeedLimit=18;
+  document.querySelectorAll('[data-signal-lane]').forEach(el=>{
+   const on=el.dataset.signalLane===signalLane;
+   el.classList.toggle('selected',on);
+   el.setAttribute('aria-pressed',String(on));
+  });
+  intelSyncSignalsView();
+  return;
+ }
+ if(button.hasAttribute('data-signal-unconverted')){
+  signalOnlyUnconverted=!signalOnlyUnconverted;
+  button.classList.toggle('is-active',signalOnlyUnconverted);
+  button.setAttribute('aria-pressed',String(signalOnlyUnconverted));
+  intelSyncSignalsView();
+  return;
+ }
+ if(button.dataset.creativeKind){signalCreativeKind=button.dataset.creativeKind;signalFeedLimit=18;intelSyncSignalsView();return;}
+ if(button.dataset.painTheme){signalPainTheme=button.dataset.painTheme;intelSyncSignalsView();return;}
+ if(button.dataset.savedFilter){signalSavedFilter=button.dataset.savedFilter;intelSyncSignalsView();return;}
+ if(button.dataset.manageSub){signalManageSub=button.dataset.manageSub;signalTab='manage';intelSyncSignalsView();return;}
+ if(button.hasAttribute('data-signal-more')){signalFeedLimit+=18;intelSyncSignalsView();return;}
+ if(button.dataset.signalTab){
+  const next=button.dataset.signalTab;
+  if(next==='sources'){signalTab='manage';signalManageSub='sources';}
+  else{signalTab=next;if(next==='manage'&&button.closest('.intel-tabs'))signalManageSub='collector';}
+  if(['ads','video','manage'].includes(signalTab))socialPlatform='all';
+  render();
+  return;
+ }
+ if(button.hasAttribute('data-signals-refresh')){loadSignals(true);loadReach();loadSocial();return;}
+ if(button.dataset.signalSave){
+  const signal=signalFeed.items.find(i=>i.id===button.dataset.signalSave);
+  if(!signal)return;
+  button.disabled=true;
+  try{await storeSignal(signal);intelSyncSignalsView();toast('已收藏线索，可随时转为选题');}
+  catch(err){toast(err.message);button.disabled=false;}
+  return;
+ }
+ if(button.hasAttribute('data-video-signal')){
+  modal(`<form id="video-signal-form"><h2>登记短视频线索</h2><div class="field"><label>标题 / 看到的内容</label><input name="title" required maxlength="200"></div><div class="modal-grid"><div class="field"><label>平台</label><select name="platform"><option>小红书</option><option>抖音</option><option>Facebook</option><option>TikTok</option><option>YouTube</option></select></div><div class="field"><label>建议产线</label><select name="channel"><option value="factory">真实拍摄</option><option value="calm">翡翠故事</option><option value="ads">解压视频</option></select></div></div><div class="field"><label>视频链接</label><input name="source" type="url" required placeholder="https://..."></div><div class="field"><label>实际看到的指标与采集日期</label><textarea name="notes" placeholder="例如：点赞 320，评论 18，2026-12-04 观察；不要填写推测数据。" required></textarea></div><div class="modal-footer"><button type="button" data-action="close-modal">取消</button><button class="primary">保存线索</button></div></form>`);
+ }
+});
+
+document.addEventListener('input',e=>{
+ if(e.target.dataset.localSearch!=='signals')return;
+ query=e.target.value;
+ const top=document.querySelector('#search');
+ if(top&&top.value!==query)top.value=query;
+ clearTimeout(e.target._localTimer);
+ e.target._localTimer=setTimeout(()=>{intelSyncSignalsView();},160);
+});
+
+document.addEventListener('submit',async e=>{
+ if(e.target.id!=='video-signal-form')return;
+ e.preventDefault();
+ const data=Object.fromEntries(new FormData(e.target));
+ try{
+  const url=new URL(data.source);
+  if(!/^https?:$/i.test(url.protocol))throw Error('请填写有效的 HTTP/HTTPS 视频链接');
+  const record={id:uid('video-signal'),kind:'inspiration',day:TODAY,payload:{...data,channel:data.channel||'factory',signalType:'video',collectedAt:new Date().toISOString()}};
+  await saveItem(record);rows.unshift(record);$('#modal').close();signalTab='video';render();toast('已登记视频线索');
+ }catch(err){toast(err.message);}
+});
+
 setInterval(()=>{if(['home','inspiration'].includes(view)&&!signalLoading)loadSignals();},300000);
 
-async function storeSignal(signal){let existing=rows.find(r=>r.id===signal.id);if(existing){if(existing.payload.archived){const restored={...existing,payload:{...existing.payload,archived:false}};await saveItem(restored);rows[rows.indexOf(existing)]=restored;return restored;}return existing;}const record={id:signal.id,kind:'inspiration',day:signal.date||'',payload:{title:toSimple(signal.title),notes:toSimple(signal.angle)+'\n搜索摘要与原文待核实。',source:signal.url,channel:signal.suggestedChannel||'factory',signalType:signal.type,publisher:signal.publisher,publishedAt:signal.publishedAt,collectedAt:signal.collectedAt||signalFeed.updatedAt}};await saveItem(record);rows.unshift(record);return record;}
+async function storeSignal(signal){
+ let existing=rows.find(r=>r.id===signal.id);
+ if(existing){
+  if(existing.payload.archived){
+   const restored={...existing,payload:{...existing.payload,archived:false}};
+   await saveItem(restored);rows[rows.indexOf(existing)]=restored;return restored;
+  }
+  return existing;
+ }
+ const record={
+  id:signal.id,
+  kind:'inspiration',
+  day:signal.date||TODAY,
+  payload:{
+   title:toSimple(signal.title),
+   notes:(signal.summary?toSimple(signal.summary)+'\n':'')+(signal.angle?toSimple(signal.angle)+'\n':'')+'搜索摘要与原文待核实。',
+   source:signal.url||'',
+   channel:signal.suggestedChannel||intelResolveChannel(signal),
+   signalType:signal.type||'web',
+   publisher:signal.publisher||signal.platform||'',
+   publishedAt:signal.publishedAt||null,
+   collectedAt:signal.collectedAt||signalFeed.updatedAt||new Date().toISOString()
+  }
+ };
+ await saveItem(record);rows.unshift(record);return record;
+}
+
 async function promoteSignalInline(channel,title,notes,inspirationSource){
- const count=(typeof tasks==='function'?tasks():rows.filter(r=>r.kind==='task'&&!r.payload?.archived)).filter(t=>t.day===day).length;
+ const count=intelTasksList().filter(t=>t.day===day).length;
  const t=defaultTask(channel||'factory',toSimple(title),count,day);
  t.payload.notes=notes||'';
  t.payload.inspirationSource=inspirationSource;
  rows.unshift(t);
  await saveItem(t);
- if(view==='inspiration'&&typeof patchSlot==='function'&&patchSlot('[data-slot="signals-body"]',signalsBodyHtml())){
-  if(typeof syncNavState==='function')syncNavState();
+ if(view==='inspiration'&&intelSyncSignalsView()){
   toast('已一键转为选题 · 已加入选题池');
   return t;
  }
@@ -161,11 +693,114 @@ async function promoteSignalInline(channel,title,notes,inspirationSource){
  toast('已转为选题');
  return t;
 }
-document.addEventListener('click',async e=>{const b=e.target.closest('button');if(!b)return;try{if(b.hasAttribute('data-signals-config')){if(!signalFeed.config)throw Error('请等待当前来源配置载入完成');const c=signalFeed.config;modal(`<form id="signal-config-form"><h2>翡翠全网情报 · 检索设置</h2><p class="caption">公开索引与定向检索；地区是搜索范围，实际地区需核实。常规新闻聚合已停用，相关报道仍可作为具体创作线索。</p><h3>检索地区</h3><div class="grid-two">${Object.entries(signalRegionLabels).map(([k,l])=>`<label class="check"><input type="checkbox" name="regions" value="${k}" ${c.regions.includes(k)?'checked':''}>${l}</label>`).join('')}</div><h3>语言</h3>${Object.entries(signalLanguageLabels).map(([k,l])=>`<label class="check"><input type="checkbox" name="languages" value="${k}" ${c.languages.includes(k)?'checked':''}>${l}</label>`).join('')}<div class="field"><label>关键词（每行一个，最多30个）</label><textarea name="keywords" rows="6">${esc(c.keywords.join('\n'))}</textarea></div><div class="field"><label>排除词（每行一个）</label><textarea name="exclude" rows="3">${esc(c.exclude.join('\n'))}</textarea></div><label class="check"><input name="domesticEnabled" type="checkbox" ${c.domesticEnabled!==false?'checked':''}>启用国内平台线索：抖音与B站热搜（需选中国大陆）</label><label class="check"><input name="webEnabled" type="checkbox" ${c.webEnabled?'checked':''}>启用Agent-Reach / Exa公开网页及定向采集：国内媒体、公众号、消费者讨论（依赖搜索额度）</label><div class="modal-footer"><button type="button" data-action="close-modal">取消</button><button class="primary">保存并刷新</button></div></form>`);}if(b.dataset.signalIgnore||b.hasAttribute('data-signal-reset-ignore')){const record=rows.find(r=>r.id==='settings');if(!record)throw Error('工作台设置尚未载入');record.payload.ignoredSignals=b.dataset.signalIgnore?[...new Set([...(record.payload.ignoredSignals||[]),b.dataset.signalIgnore])]:[];await saveItem(record);if(typeof patchSlot==='function'&&patchSlot('[data-slot="signals-body"]',signalsBodyHtml())){}else render();}if(b.dataset.signalTopic){const signal=signalFeed.items.find(i=>i.id===b.dataset.signalTopic);if(!signal)return;const i=await storeSignal(signal);await promoteSignalInline(signal.suggestedChannel||'factory',i.payload.title,i.payload.notes,{id:i.id,title:i.payload.title,origin:signal.type,source:signal.url});}if(b.dataset.signalPromote){const i=rows.find(r=>r.id===b.dataset.signalPromote);if(!i)return;const origin=typeof inspirationOrigin==='function'?inspirationOrigin(i.payload).key:(i.payload.origin||'manual');await promoteSignalInline(i.payload.channel||'factory',i.payload.title,i.payload.notes,{id:i.id,title:i.payload.title,origin,source:i.payload.source||''});}if(b.dataset.creativePromote){const lead=intelCreativeLeads(view==='home').find(l=>l.id===b.dataset.creativePromote);if(!lead)return;const i=await storeSignal({id:lead.id,title:lead.title,url:lead.url,type:lead.source?.contentType==='video'||lead.source?.platform?'video':'web',publisher:lead.publisher,publishedAt:lead.publishedAt,collectedAt:lead.collectedAt,suggestedChannel:lead.channel,angle:lead.basis+'\n选题方向（规则建议）：'+lead.idea+'\n待补素材：'+lead.missing});await promoteSignalInline(lead.channel||'factory',i.payload.title,i.payload.notes,{id:i.id,title:i.payload.title,origin:i.payload.signalType||'web',source:lead.url||''});}}catch(err){toast(err.message);}});
-document.addEventListener('change',e=>{if(e.target.hasAttribute('data-signal-region'))signalRegion=e.target.value;else if(e.target.hasAttribute('data-signal-language'))signalLanguage=e.target.value;else if(e.target.hasAttribute('data-signal-sort'))signalSort=e.target.value;else return;if(typeof patchSlot==='function'&&patchSlot('[data-slot="signals-body"]',signalsBodyHtml())){}else render();});
-document.addEventListener('submit',async e=>{if(e.target.id!=='signal-config-form')return;e.preventDefault();const f=new FormData(e.target);try{const split=name=>String(f.get(name)||'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean);const config={regions:f.getAll('regions'),languages:f.getAll('languages'),keywords:split('keywords'),exclude:split('exclude'),domesticEnabled:f.has('domesticEnabled'),webEnabled:f.has('webEnabled')};signalFeed.config=(await api('signals/config','POST',config)).config;$('#modal').close();signalRegion='all';signalLanguage='all';await loadSignals(true);toast('检索设置已保存');}catch(err){toast(err.message);}});
-document.addEventListener('click',async e=>{const b=e.target.closest('[data-signal-unsave]');if(!b)return;b.disabled=true;try{await flush();const item=rows.find(r=>r.id===b.dataset.signalUnsave);if(!item||item.kind!=='inspiration')return;const archived={...item,payload:{...item.payload,archived:true}};await saveItem(archived);rows[rows.indexOf(item)]=archived;if(typeof patchSlot==='function'&&patchSlot('[data-slot="signals-body"]',signalsBodyHtml())){if(typeof syncNavState==='function')syncNavState();}else render();toast('已取消收藏');}catch(err){toast(err.message);}finally{b.disabled=false;}});
 
-document.addEventListener('click',async e=>{const b=e.target.closest('[data-intel-open]');if(!b)return;await flush();signalTab=b.dataset.intelOpen;view='inspiration';query='';render();});
+document.addEventListener('click',async e=>{
+ const b=e.target.closest('button');
+ if(!b)return;
+ try{
+  if(b.hasAttribute('data-signals-config')){
+   if(!signalFeed.config)throw Error('请等待当前来源配置载入完成');
+   const c=signalFeed.config;
+   modal(`<form id="signal-config-form"><h2>翡翠情报 · 检索设置</h2><p class="caption">公开索引与定向检索；地区是搜索范围，实际地区需核实。</p><h3>检索地区</h3><div class="grid-two">${Object.entries(signalRegionLabels).map(([k,l])=>`<label class="check"><input type="checkbox" name="regions" value="${k}" ${c.regions.includes(k)?'checked':''}>${l}</label>`).join('')}</div><h3>语言</h3>${Object.entries(signalLanguageLabels).map(([k,l])=>`<label class="check"><input type="checkbox" name="languages" value="${k}" ${c.languages.includes(k)?'checked':''}>${l}</label>`).join('')}<div class="field"><label>关键词（每行一个，最多30个）</label><textarea name="keywords" rows="6">${esc(c.keywords.join('\n'))}</textarea></div><div class="field"><label>排除词（每行一个）</label><textarea name="exclude" rows="3">${esc(c.exclude.join('\n'))}</textarea></div><label class="check"><input name="domesticEnabled" type="checkbox" ${c.domesticEnabled!==false?'checked':''}>启用国内平台线索：抖音与B站热搜（需选中国大陆）</label><label class="check"><input name="webEnabled" type="checkbox" ${c.webEnabled?'checked':''}>启用 Agent-Reach / Exa 定向网页检索：媒体、公众号、消费者讨论</label><div class="modal-footer"><button type="button" data-action="close-modal">取消</button><button class="primary">保存并刷新</button></div></form>`);
+  }
+  if(b.dataset.signalIgnore){
+   const record=rows.find(r=>r.id==='settings');if(!record)throw Error('工作台设置尚未载入');
+   const targetId=b.dataset.signalIgnore;
+   record.payload.ignoredSignals=[...new Set([...(record.payload.ignoredSignals||[]),targetId])];
+   lastIgnoredSignalId=targetId;
+   await saveItem(record);
+   intelSyncSignalsView();
+   toast('已忽略该线索（可在上方撤销）');
+  }
+  if(b.hasAttribute('data-signal-undo-ignore')){
+   const record=rows.find(r=>r.id==='settings');if(!record)throw Error('工作台设置尚未载入');
+   record.payload.ignoredSignals=(record.payload.ignoredSignals||[]).filter(id=>id!==lastIgnoredSignalId);
+   lastIgnoredSignalId='';
+   await saveItem(record);
+   intelSyncSignalsView();
+   toast('已恢复刚才忽略的线索');
+  }
+  if(b.hasAttribute('data-signal-reset-ignore')){
+   const record=rows.find(r=>r.id==='settings');if(!record)throw Error('工作台设置尚未载入');
+   record.payload.ignoredSignals=[];lastIgnoredSignalId='';
+   await saveItem(record);
+   intelSyncSignalsView();
+   toast('已重新显示全部忽略线索');
+  }
+  if(b.dataset.signalTopic){
+   const signal=signalFeed.items.find(i=>i.id===b.dataset.signalTopic);if(!signal)return;
+   const ch=signal.suggestedChannel||intelResolveChannel(signal);
+   const i=await storeSignal({...signal,suggestedChannel:ch});
+   await promoteSignalInline(ch,i.payload.title,i.payload.notes,{id:i.id,title:i.payload.title,origin:signal.type||'web',source:signal.url});
+  }
+  if(b.dataset.mediaPromote){
+   const m=intelMedia().find(x=>x.id===b.dataset.mediaPromote);if(!m)return;
+   const ch=intelResolveChannel(m);
+   const i=await storeSignal({id:m.id,title:m.title,url:m.url,type:intelIsAd(m)?'ad':'video',publisher:m.platform,platform:m.platform,publishedAt:m.publishedAt,collectedAt:m.collectedAt,suggestedChannel:ch,summary:m.rawMetrics?`平台样本指标：${JSON.stringify(m.rawMetrics)}`:'',angle:m.angle||'视频/广告样本参考；画面与效果待核实。'});
+   await promoteSignalInline(ch,i.payload.title,i.payload.notes,{id:i.id,title:i.payload.title,origin:intelIsAd(m)?'ad':'video',source:m.url||''});
+  }
+  if(b.dataset.signalPromote){
+   const i=rows.find(r=>r.id===b.dataset.signalPromote);if(!i)return;
+   const ch=intelResolveChannel(i);
+   const origin=typeof inspirationOrigin==='function'?inspirationOrigin(i.payload).key:(i.payload.origin||'manual');
+   await promoteSignalInline(ch,i.payload.title,i.payload.notes,{id:i.id,title:i.payload.title,origin,source:i.payload.source||''});
+  }
+  if(b.dataset.creativePromote){
+   const lead=intelCreativeLeads(view==='home').find(l=>l.id===b.dataset.creativePromote);if(!lead)return;
+   const i=await storeSignal({id:lead.id,title:lead.title,url:lead.url,type:lead.source?.contentType==='video'||lead.source?.platform?'video':'web',publisher:lead.publisher,publishedAt:lead.publishedAt,collectedAt:lead.collectedAt,suggestedChannel:lead.channel,summary:lead.summary||'',angle:lead.basis+'\n选题方向（规则建议）：'+lead.idea+'\n待补素材：'+lead.missing});
+   await promoteSignalInline(lead.channel||'factory',i.payload.title,i.payload.notes,{id:i.id,title:i.payload.title,origin:i.payload.signalType||'web',source:lead.url||''});
+  }
+ }catch(err){toast(err.message);}
+});
 
-document.addEventListener('click',async e=>{const b=e.target.closest('[data-creative-save]');if(!b)return;const lead=intelCreativeLeads(true).find(l=>l.id===b.dataset.creativeSave);if(!lead)return;b.disabled=true;try{await storeSignal({id:lead.id,title:lead.title,url:lead.url,type:lead.source.contentType==='video'||lead.source.platform?'video':'web',publisher:lead.publisher,publishedAt:lead.publishedAt,collectedAt:lead.collectedAt,suggestedChannel:lead.channel,angle:lead.basis+'\n选题方向（规则建议）：'+lead.idea+'\n待补素材：'+lead.missing});if(typeof patchSlot==='function'&&patchSlot('[data-slot="signals-body"]',signalsBodyHtml())){if(typeof syncNavState==='function')syncNavState();}else render();toast('已收藏，核实来源后可转为选题');}catch(err){toast(err.message);b.disabled=false;}});
+document.addEventListener('change',e=>{
+ if(e.target.hasAttribute('data-signal-region'))signalRegion=e.target.value;
+ else if(e.target.hasAttribute('data-signal-language'))signalLanguage=e.target.value;
+ else if(e.target.hasAttribute('data-signal-sort'))signalSort=e.target.value;
+ else if(e.target.hasAttribute('data-video-sort'))signalVideoSort=e.target.value;
+ else return;
+ intelSyncSignalsView();
+});
+
+document.addEventListener('submit',async e=>{
+ if(e.target.id!=='signal-config-form')return;
+ e.preventDefault();
+ const f=new FormData(e.target);
+ try{
+  const split=name=>String(f.get(name)||'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+  const config={regions:f.getAll('regions'),languages:f.getAll('languages'),keywords:split('keywords'),exclude:split('exclude'),domesticEnabled:f.has('domesticEnabled'),webEnabled:f.has('webEnabled')};
+  signalFeed.config=(await api('signals/config','POST',config)).config;
+  $('#modal').close();signalRegion='all';signalLanguage='all';
+  await loadSignals(true);toast('检索设置已保存并已重新检索');
+ }catch(err){toast(err.message);}
+});
+
+document.addEventListener('click',async e=>{
+ const b=e.target.closest('[data-signal-unsave]');if(!b)return;
+ b.disabled=true;
+ try{
+  await flush();
+  const item=rows.find(r=>r.id===b.dataset.signalUnsave);if(!item||item.kind!=='inspiration')return;
+  const archived={...item,payload:{...item.payload,archived:true}};
+  await saveItem(archived);rows[rows.indexOf(item)]=archived;
+  intelSyncSignalsView();toast('已取消收藏');
+ }catch(err){toast(err.message);}finally{b.disabled=false;}
+});
+
+document.addEventListener('click',async e=>{
+ const b=e.target.closest('[data-intel-open]');if(!b)return;
+ await flush();
+ const target=b.dataset.intelOpen;
+ signalTab=['creative','recent','today'].includes(target)?'overview':target;
+ view='inspiration';query='';render();
+});
+
+document.addEventListener('click',async e=>{
+ const b=e.target.closest('[data-creative-save]');if(!b)return;
+ const lead=intelCreativeLeads(true).find(l=>l.id===b.dataset.creativeSave);if(!lead)return;
+ b.disabled=true;
+ try{
+  await storeSignal({id:lead.id,title:lead.title,url:lead.url,type:lead.source?.contentType==='video'||lead.source?.platform?'video':'web',publisher:lead.publisher,publishedAt:lead.publishedAt,collectedAt:lead.collectedAt,suggestedChannel:lead.channel,summary:lead.summary||'',angle:lead.basis+'\n选题方向（规则建议）：'+lead.idea+'\n待补素材：'+lead.missing});
+  intelSyncSignalsView();toast('已收藏，核实来源后可转为选题');
+ }catch(err){toast(err.message);b.disabled=false;}
+});

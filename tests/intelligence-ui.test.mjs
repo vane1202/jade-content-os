@@ -24,10 +24,10 @@ test('news filtering respects ignored items, region and language without mutatin
  const {ctx,run}=setup();run(`signalFeed.items=[{id:'hidden',title:'翡翠',type:'news',searchRegions:['TW'],language:'zh-Hant'},{id:'ok',title:'翡翠工艺',type:'news',searchRegions:['TW'],language:'zh-Hant'},{id:'other',title:'翡翠工艺',type:'news',searchRegions:['HK'],language:'en'}];signalRegion='TW';signalLanguage='zh-Hant';`);
  assert.deepEqual(Array.from(ctx.intelSignals('news'),i=>i.id),['ok']);assert.equal(run('signalFeed.items.length'),3);
 });
-test('overview exposes all categories and does not put undated web records into today news',()=>{
+test('overview exposes 5-tab workbench navigation and does not put undated web records into today news',()=>{
  const {ctx,run}=setup();run(`signalFeed.items=[{id:'w',type:'web',title:'网页',url:'https://example.test',date:'2026-10-15'}]`);const html=ctx.signalsPage();
- for(const name of ['网页线索','短视频参考','广告参考','消费者讨论','我的灵感'])assert.ok(html.includes('aria-label="'+name+'"'));
- assert.ok(html.includes('值得做的创作线索'));assert.ok(!html.includes('新闻动态'));assert.ok(!html.includes('今日 1 条新报道'));assert.ok(html.includes('暂无视频样本'));
+ for(const name of ['精选线索','消费者痛点','视频与广告','我的灵感库','来源与采集'])assert.ok(html.includes(name));
+ assert.ok(html.includes('role="tablist"'));assert.ok(html.includes('intel-card-grid'));assert.ok(!html.includes('新闻动态'));assert.ok(!html.includes('今日 1 条新报道'));
 });
 test('untrusted titles and source URLs are escaped and missing metrics are not rendered as zero',()=>{
  const {ctx}=setup();const html=ctx.intelMediaCard({id:'x',title:'<script>bad</script>',url:'javascript:alert(1)',platform:'YouTube',_provider:'reach'});
