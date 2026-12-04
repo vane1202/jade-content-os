@@ -47,7 +47,23 @@ export function validateReachConfig(d){
  return {profile,keywords:d.keywords.map(k=>k.trim()),viralKeywords,facebookQuery,facebookQueries:[...new Set(facebookQueries)],platforms:[...new Set(platforms)],crossCategory,limit,intervalHours,enabled:!!d.enabled};
 }
 
-export function parseReachProfiles(output){return [...output.matchAll(/^\s*(?:[•·]\s*)?([\w-]+)\s*(?:—|:)\s*connected\b/gm)].map(m=>({id:m[1],label:m[1]}));}
+export function parseReachProfiles(output){
+ const text=String(output||'');
+ // OpenCLI 2.x prints a JSON envelope: {"ok":true,"data":{"profiles":[{"contextId","alias","connected"}]}}
+ const jsonStart=text.indexOf('{');
+ if(jsonStart>=0){
+  try{
+   const parsed=JSON.parse(text.slice(jsonStart,text.lastIndexOf('}')+1));
+   const list=parsed?.data?.profiles??parsed?.profiles;
+   if(Array.isArray(list)){
+    return list.filter(p=>p&&p.connected!==false&&typeof p.contextId==='string'&&/^[\w-]{1,80}$/.test(p.contextId))
+     .map(p=>({id:p.contextId,label:typeof p.alias==='string'&&p.alias?p.alias:p.contextId,extensionVersion:typeof p.extensionVersion==='string'?p.extensionVersion:undefined}));
+   }
+  }catch{}
+ }
+ // Legacy 1.x text format: "  abc123 — connected v1.0".
+ return [...text.matchAll(/^\s*(?:[•·]\s*)?([\w-]+)\s*(?:—|:)\s*connected\b/gm)].map(m=>({id:m[1],label:m[1]}));
+}
 const metric=v=>typeof v==='number'&&Number.isFinite(v)&&v>=0?v:typeof v==='string'&&/^\d[\d,]*$/.test(v.trim())?Number(v.replaceAll(',','')):null;
 
 export function normalizeReach(r,platform,query,now=Date.now(),options={}){

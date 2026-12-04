@@ -13,6 +13,15 @@ test('reach normalizer retains unknown dates and abbreviated metrics without inv
 test('connection check discovers profiles but never performs search or chooses a profile',async()=>{const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jade-reach-'));try{const calls=[];const c=createReachCollector(dir,async(tool,args)=>{calls.push(args);return args[0]==='--version'?'Agent Reach 1.5.0':args[0]==='profile'?'  abc123 — connected v1.0.24':'Search help';});await c.check();assert.equal(c.status().settings.profile,'');assert.equal(c.status().connection.profiles.length,1);assert.equal(c.status().connection.verifiedSearch,false);assert.ok(calls.every(a=>a.includes('--help')||a[0]==='--version'||a[0]==='profile'||a[0]==='doctor'));assert.throws(()=>c.start(),/选择/);assert.equal(c.status().settings.enabled,false);}finally{fs.rmSync(dir,{recursive:true,force:true});}});
 test('saved settings and observations survive restart without executing CLI',()=>{const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jade-reach-'));try{let calls=0;let c=createReachCollector(dir,async()=>{calls++;return '';});c.save({profile:'',keywords:['翡翠訂製'],limit:5,intervalHours:12,enabled:false});c=createReachCollector(dir,async()=>{calls++;return '';});assert.equal(c.status().settings.keywords[0],'翡翠訂製');c.tick();assert.equal(calls,0);assert.equal(c.status().items.length,0);}finally{fs.rmSync(dir,{recursive:true,force:true});}});
 
+test('parseReachProfiles reads OpenCLI 2.x JSON output and still accepts legacy text',()=>{
+ const json=JSON.stringify({ok:true,data:{daemonRunning:true,daemonStale:false,profiles:[{contextId:'8ae9ywxk',default:false,connected:true,extensionVersion:'1.0.27'},{contextId:'5kjhjbpq',alias:'codex',default:false,connected:true},{contextId:'gone1234',connected:false},{contextId:'bad id;rm',connected:true}]}})+'\n';
+ assert.deepEqual(parseReachProfiles(json).map(p=>p.id),['8ae9ywxk','5kjhjbpq']);
+ assert.equal(parseReachProfiles(json)[1].label,'codex');
+ assert.deepEqual(parseReachProfiles('{"ok":true,"data":{"daemonRunning":false,"profiles":[]}}'),[]);
+ assert.deepEqual(parseReachProfiles('  abc123 — connected v1.0\n  def456 — not connected'),[{id:'abc123',label:'abc123'}]);
+ assert.deepEqual(parseReachProfiles(''),[]);
+});
+
 test('safe diagnostics distinguish navigation refusal from absent Facebook cards',()=>{assert.match(reachCliError({stderr:'Navigation rejected. token=hidden'}),/拒绝OpenCLI导航/);assert.match(reachCliError({stderr:'No visible ad cards extracted; token=hidden'}),/可见广告卡片/);assert.equal(reachCliError({stderr:'Navigation rejected. token=hidden'}).includes('hidden'),false);});
 
 test('pruneStaleAds removes only old non-manual Facebook ads and successful FB collection replaces stale/same-query ads',async()=>{
