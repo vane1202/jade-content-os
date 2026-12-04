@@ -12,6 +12,7 @@ import {createReachCollector} from './agent-reach-collector.mjs';
 import {createWebPlanService} from './codex-web-service.mjs';
 import {createScriptService} from './codex-script-service.mjs';
 import {createPublishingService} from './publishing-service.mjs';
+import {createCharacterLabService} from './character-lab-service.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -33,6 +34,7 @@ const driveBackup=createDriveBackup(dir,read,write);
 const scriptService=createScriptService(dir,read,write);
 const webPlanService=createWebPlanService(dir,read);
 const publishing=createPublishingService(dir);
+const characterLab=createCharacterLabService(dir,read,write);
 const matrixEnvironments=createMatrixEnvironments(read);
 function topicSignals(){const all=[...inspirationFeed.cached().filter(i=>i.type!=='news'||creativeLeadKind(i))];for(const f of ['agent-reach.json','social-feed.json']){try{const cache=JSON.parse(fs.readFileSync(path.join(dir,f),'utf8'));all.push(...(cache.items||[]).filter(i=>i.platform!=='Facebook'||i.contentType==='ad'));}catch{}}return all;}
 const topicService=createTopicService(dir,read,write,topicSignals,undefined,createTopicResearch());
@@ -44,8 +46,17 @@ const sessions=new Map();const origin='http://127.0.0.1:4318';
 const server=http.createServer(async(req,res)=>{res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Content-Type','application/json;charset=utf-8');const reply=(v,status=200)=>{res.statusCode=status;res.end(JSON.stringify(v));};
 try{
  if(req.headers.host!=='127.0.0.1:4318')return reply({error:'仅允许本机访问'},403);
- if(req.method!=='GET'&&(req.headers.origin!==origin||!req.headers['content-type']?.startsWith('application/json')))return reply({error:'请求来源不匹配'},403);
+ if(req.method!=='GET'&&(req.headers.origin!==origin||(req.method!=='DELETE'&&!req.headers['content-type']?.startsWith('application/json'))))return reply({error:'请求来源不匹配'},403);
  const url=new URL(req.url,origin);let state=read();
+ if(req.method==='GET'&&url.pathname==='/api/characters')return reply({characters:characterLab.list(),engines:characterLab.engines(),local:true});
+ const charMediaMatch=req.method==='GET'&&url.pathname.match(/^\/api\/characters\/([^/]+)\/media\/([^/]+)$/);
+ if(charMediaMatch){const {buffer,contentType}=characterLab.readMedia(decodeURIComponent(charMediaMatch[1]),decodeURIComponent(charMediaMatch[2]));res.setHeader('Content-Type',contentType);res.setHeader('Cache-Control','private, max-age=300');res.statusCode=200;return res.end(buffer);}
+ const charDetailMatch=req.method==='GET'&&url.pathname.match(/^\/api\/characters\/([^/]+)$/);
+ if(charDetailMatch)return reply(characterLab.get(decodeURIComponent(charDetailMatch[1])));
+ const charJobMatch=req.method==='GET'&&url.pathname.match(/^\/api\/character-jobs\/([^/]+)$/);
+ if(charJobMatch)return reply(characterLab.getJob(decodeURIComponent(charJobMatch[1])));
+ const charDeleteMatch=req.method==='DELETE'&&url.pathname.match(/^\/api\/characters\/([^/]+)$/);
+ if(charDeleteMatch)return reply(characterLab.remove(decodeURIComponent(charDeleteMatch[1])));
  if(req.method==='GET'&&url.pathname==='/api/script-engines')return reply({engines:scriptEngines()});
  if(req.method==='GET'&&url.pathname==='/api/topic-engines')return reply({engines:topicEngines()});
  if(req.method==='GET'&&url.pathname==='/api/topic-reviews'){const reviews=planningReviews(state.items.filter(i=>i.kind!=='task'||i.payload.contentFormat!=='legacy_ads'&&(i.payload.channel!=='calm'||i.payload.contentFormat==='jade_story'||i.payload.story)));return reply({reviews,total:reviews.length,publication:reviews.filter(r=>r.recordType==='publication').length,summary:reviews.filter(r=>r.recordType==='content_summary').length,limit:15});}
@@ -67,6 +78,18 @@ try{
  if(req.method==='GET'&&url.pathname==='/api/local-backup'){res.setHeader('Content-Disposition','attachment; filename="jade-workspace-backup.json"');return reply({format:'jade-content-os-v1',items:state.items});}
  if(req.method==='POST'||req.method==='PUT'){
   let body='';for await(const chunk of req){body+=chunk;if(body.length>20_000_000)return reply({error:'数据超过20MB，请拆分'},413);}const data=JSON.parse(body);state=read();
+  if(req.method==='POST'&&url.pathname==='/api/characters')return reply({character:characterLab.create(data)});
+  const charPutMatch=req.method==='PUT'&&url.pathname.match(/^\/api\/characters\/([^/]+)$/);
+  if(charPutMatch)return reply(characterLab.update(decodeURIComponent(charPutMatch[1]),data));
+  const charActionMatch=req.method==='POST'&&url.pathname.match(/^\/api\/characters\/([^/]+)\/(reference|codex-complete|generate-card|card-upload|sync-reference)$/);
+  if(charActionMatch){
+   const cid=decodeURIComponent(charActionMatch[1]),action=charActionMatch[2];
+   if(action==='reference')return reply(characterLab.uploadReference(cid,data));
+   if(action==='codex-complete')return reply(await characterLab.completeProfile(cid));
+   if(action==='generate-card')return reply({job:characterLab.startCardGeneration(cid,data)});
+   if(action==='card-upload')return reply(characterLab.uploadCard(cid,data));
+   if(action==='sync-reference')return reply(characterLab.syncToWorkspaceReference(cid));
+  }
   if(req.method==='POST'&&url.pathname==='/api/drive/config')return reply(driveBackup.save(data));
   if(req.method==='POST'&&url.pathname==='/api/drive/restore')return reply(driveBackup.restore(data));
   if(req.method==='POST'&&url.pathname==='/api/signals/config')return reply({config:inspirationFeed.save(data)});
@@ -94,7 +117,7 @@ try{
   if(url.pathname==='/api/sync-plan'){if(!Array.isArray(data.items)||data.items.length>10000)throw Error('云端记录不完整');data.items.forEach(validateItem);const id=randomUUID();const plan=planSync(state.items,data.items,state.base,randomUUID);sessions.set(id,{snapshot:state.items,created:Date.now()});return reply({id,...plan});}
   if(url.pathname==='/api/sync-finish'){const session=sessions.get(data.id);if(!session||Date.now()-session.created>600000)throw Error('同步会话已过期，请重新同步');if(!Array.isArray(data.items))throw Error('同步结果不完整');data.items.forEach(validateItem);const result=finishSync(state.items,data.items,session.snapshot);write({...result,lastSync:new Date().toISOString()});sessions.delete(data.id);return reply({ok:true,count:result.items.length});}
  }
- if(req.method==='GET'&&url.pathname==='/'){res.setHeader('Content-Type','text/html;charset=utf-8');const readSource=name=>fs.readFileSync(path.join(root,'src',name),'utf8');return res.end(readSource('index.html').replace('/*__APP_CSS__*/',loadStyles(root)).replace('/*__APP_JS__*/',fs.readFileSync(path.join(root,'node_modules/opencc-js/dist/umd/t2cn.js'),'utf8')+'\n'+readSource('shooting-script-print.js').replace("import OpenCC from 'opencc-js/t2cn';",'').replaceAll('export ','')+'\n'+readSource('factory-policy.js').replaceAll('export ','')+'\n'+readSource('video-cover.js').replaceAll('export ','')+'\n'+readSource('creative-leads.js').replaceAll('export ','')+'\n'+readSource('factory-research.js').replaceAll('export ','')+'\n'+readSource('inspiration-origin.js').replaceAll('export ','')+'\n'+readSource('grok-prompt.js').replaceAll('export ','')+'\n'+readSource('app.js')+'\n'+readSource('sync-ui.js')+'\n'+readSource('drive-ui.js')+'\n'+readSource('signals-ui.js')+'\n'+readSource('social-ui.js')+'\n'+readSource('reach-ui.js')+'\n'+readSource('grok-web-ui.js')+'\n'+readSource('codex-script-ui.js')+'\n'+readSource('publishing-ui.js')+'\n'+readSource('matrix-ui.js')+'\n'+readSource('topic-codex-ui.js')));}
+ if(req.method==='GET'&&url.pathname==='/'){res.setHeader('Content-Type','text/html;charset=utf-8');const readSource=name=>fs.readFileSync(path.join(root,'src',name),'utf8');return res.end(readSource('index.html').replace('/*__APP_CSS__*/',loadStyles(root)).replace('/*__APP_JS__*/',fs.readFileSync(path.join(root,'node_modules/opencc-js/dist/umd/t2cn.js'),'utf8')+'\n'+readSource('shooting-script-print.js').replace("import OpenCC from 'opencc-js/t2cn';",'').replaceAll('export ','')+'\n'+readSource('factory-policy.js').replaceAll('export ','')+'\n'+readSource('video-cover.js').replaceAll('export ','')+'\n'+readSource('creative-leads.js').replaceAll('export ','')+'\n'+readSource('factory-research.js').replaceAll('export ','')+'\n'+readSource('inspiration-origin.js').replaceAll('export ','')+'\n'+readSource('grok-prompt.js').replaceAll('export ','')+'\n'+readSource('app.js')+'\n'+readSource('sync-ui.js')+'\n'+readSource('drive-ui.js')+'\n'+readSource('signals-ui.js')+'\n'+readSource('social-ui.js')+'\n'+readSource('reach-ui.js')+'\n'+readSource('grok-web-ui.js')+'\n'+readSource('codex-script-ui.js')+'\n'+readSource('publishing-ui.js')+'\n'+readSource('matrix-ui.js')+'\n'+readSource('topic-codex-ui.js')+'\n'+readSource('character-lab-ui.js')));}
  return reply({error:'没有这个操作'},404);
 }catch(e){return reply({error:e.message},400);}});
 server.on('error',e=>{console.error(e.code==='EADDRINUSE'?'工作台已启动：'+origin:e.message);process.exitCode=1;});

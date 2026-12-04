@@ -294,7 +294,8 @@ test('full concatenated browser bundle evaluates without TDZ or ReferenceError a
     read('src/codex-script-ui.js') + '\n' +
     read('src/publishing-ui.js') + '\n' +
     read('src/matrix-ui.js') + '\n' +
-    read('src/topic-codex-ui.js');
+    read('src/topic-codex-ui.js') + '\n' +
+    read('src/character-lab-ui.js');
 
   const els = new Map([
     ['#app', makeEl('div', 'app')],
@@ -330,4 +331,5 @@ test('full concatenated browser bundle evaluates without TDZ or ReferenceError a
   assert.doesNotThrow(() => vm.runInContext(bundle, ctx));
   assert.doesNotThrow(() => ctx.syncNavState());
   assert.doesNotThrow(() => vm.runInContext("view='creation'; render();", ctx));
+  assert.doesNotThrow(() => vm.runInContext("view='characters'; render();", ctx));
 });

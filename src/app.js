@@ -11,9 +11,9 @@ let homeStageFilter='all',homeShowAll=false;
 let rows=[],view='home',day=TODAY,filter='all',query='',selected=null,editorTab='script',saveTimer=null,saveQueue=Promise.resolve(),pending=new Map(),savedState='正在载入',errorMessage='';
 let shellMounted=false,sidebarCollapsed=false,applyingHash=false,mobileNavOpen=false;
 try{sidebarCollapsed=localStorage.getItem('jade-sidebar-collapsed')==='1';}catch{}
-const viewLabels={home:'今日总览',inspiration:'翡翠情报',topics:'选题池',creation:'脚本策划',editor:'脚本策划',reference:'素材准备',production:'制作排期',grok:'AI视频制作',publishing:'平台发布',review:'复盘反馈',accounts:'矩阵账号',settings:'工作台设置'};
-const validViews=new Set(['home','inspiration','topics','creation','reference','production','grok','publishing','review','accounts','settings']);
-const icons={home:'M3 10l9-7 9 7v11H3z M9 21v-7h6v7',inspiration:'M9 18h6 M10 21h4 M8 14c-6-7 2-14 7-9 4 4 1 7-1 9v3H9v-3',reference:'M3 4h7l2 2 2-2h7v16h-7l-2 2-2-2H3z M12 6v16',topics:'M4 5h16M4 12h16M4 19h16',creation:'M5 3h10l4 4v14H5z M9 12h7M9 16h5',production:'M4 5h4v14H4z M10 5h4v9h-4z M16 5h4v16h-4z',review:'M3 18l6-7 4 3 8-10 M16 4h5v5',accounts:'M8 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8 M2 21v-2a6 6 0 0 1 12 0v2 M16 5a4 4 0 0 1 0 8 M18 16a5 5 0 0 1 4 5',settings:'M4 7h16M4 16h16M8 4v6M16 13v6'};
+const viewLabels={home:'今日总览',inspiration:'翡翠情报',topics:'选题池',creation:'脚本策划',editor:'脚本策划',reference:'素材准备',characters:'角色工坊',production:'制作排期',grok:'AI视频制作',publishing:'平台发布',review:'复盘反馈',accounts:'矩阵账号',settings:'工作台设置'};
+const validViews=new Set(['home','inspiration','topics','creation','reference','characters','production','grok','publishing','review','accounts','settings']);
+const icons={home:'M3 10l9-7 9 7v11H3z M9 21v-7h6v7',inspiration:'M9 18h6 M10 21h4 M8 14c-6-7 2-14 7-9 4 4 1 7-1 9v3H9v-3',reference:'M3 4h7l2 2 2-2h7v16h-7l-2 2-2-2H3z M12 6v16',characters:'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8z M5 21a7 7 0 0 1 14 0',topics:'M4 5h16M4 12h16M4 19h16',creation:'M5 3h10l4 4v14H5z M9 12h7M9 16h5',production:'M4 5h4v14H4z M10 5h4v9h-4z M16 5h4v16h-4z',review:'M3 18l6-7 4 3 8-10 M16 4h5v5',accounts:'M8 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8 M2 21v-2a6 6 0 0 1 12 0v2 M16 5a4 4 0 0 1 0 8 M18 16a5 5 0 0 1 4 5',settings:'M4 7h16M4 16h16M8 4v6M16 13v6'};
 const icon=k=>`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[k]||icons.topics}"/></svg>`;
 const tasks=()=>rows.filter(r=>r.kind==='task'&&!r.payload.archived),refs=()=>rows.filter(r=>r.kind==='reference'&&!r.payload.archived),accounts=()=>rows.filter(r=>r.kind==='account'&&!r.payload.archived),inspirations=()=>rows.filter(r=>r.kind==='inspiration'&&!r.payload.archived);
 const settings=()=>rows.find(r=>r.id==='settings')?.payload||{goals:{factory:3,calm:15,ads:3},voice:'',personaName:'',personaBackground:'',personaAppearance:'',market:'台湾',language:'普通话 / 繁体字幕'};
@@ -40,11 +40,16 @@ function parseHash(hash=location.hash){
   const tab=params.get('tab');
   return id?{view:'editor',selected:id,editorTab:['script','execution','feedback'].includes(tab)?tab:'script'}:null;
  }
+ if(pathPart.startsWith('characters/')){
+  const characterId=decodeURIComponent(pathPart.slice('characters/'.length));
+  return characterId?{view:'characters',characterId}:{view:'characters'};
+ }
  const name=pathPart.split('/')[0];
  return validViews.has(name)?{view:name}:null;
 }
 function buildHash(){
  if(view==='editor'&&selected)return '#/editor/'+encodeURIComponent(selected)+'?tab='+encodeURIComponent(editorTab||'script');
+ if(view==='characters'&&typeof characterLabSelectedId!=='undefined'&&characterLabSelectedId)return '#/characters/'+encodeURIComponent(characterLabSelectedId);
  return '#/'+(validViews.has(view)?view:'home');
 }
 function syncHashFromState(replace=false){
@@ -58,15 +63,16 @@ window.addEventListener('hashchange',()=>{
  applyingHash=true;
  view=parsed.view;query='';
  if(parsed.view==='editor'){selected=parsed.selected;editorTab=parsed.editorTab;const task=getTask();if(task)day=task.day;}
+ if(parsed.view==='characters'&&typeof characterLabSelectedId!=='undefined'){characterLabSelectedId=parsed.characterId||'';}
  renderShell();syncNavState();renderView();
  applyingHash=false;
 });
 async function initialize(){
  const initial=parseHash(location.hash);
- if(initial){view=initial.view;if(initial.view==='editor'){selected=initial.selected;editorTab=initial.editorTab;}}
+ if(initial){view=initial.view;if(initial.view==='editor'){selected=initial.selected;editorTab=initial.editorTab;}if(initial.view==='characters'&&typeof characterLabSelectedId!=='undefined'){characterLabSelectedId=initial.characterId||'';}}
  try{rows=(await api('items')).items;if(!rows.some(r=>r.id==='settings')){const record={id:'settings',kind:'settings',day:'',payload:settings()};await batch([record]);}if(view==='editor'&&selected){const t=getTask();if(t)day=t.day;}writeState('已保存');render();}catch(e){errorMessage=e.message;savedState='载入失败';render();}
 }
-const navGroups=[['home','今日总览',''],['inspiration','翡翠情报','策划'],['topics','选题池',''],['creation','脚本策划','制作'],['reference','素材准备',''],['production','制作排期',''],['grok','AI视频制作',''],['publishing','平台发布','运营'],['review','复盘反馈',''],['accounts','矩阵账号','系统'],['settings','工作台设置','']];
+const navGroups=[['home','今日总览',''],['inspiration','翡翠情报','策划'],['topics','选题池',''],['creation','脚本策划','制作'],['reference','素材准备',''],['characters','角色工坊',''],['production','制作排期',''],['grok','AI视频制作',''],['publishing','平台发布','运营'],['review','复盘反馈',''],['accounts','矩阵账号','系统'],['settings','工作台设置','']];
 function navBadges(){
  const promoted=new Set(tasks().map(t=>t.payload.inspirationSource?.id).filter(Boolean));
  const dayDrafts=tasks().filter(t=>t.day===day&&['待选题','脚本中'].includes(t.payload.status)).length;
@@ -77,6 +83,7 @@ function navBadges(){
   topics:topicCandidateCounts.has(day)?topicCandidateCounts.get(day):tasks().filter(t=>t.day===day&&t.payload.status==='待选题').length,
   creation:pendingScripts,
   reference:refs().length,
+  characters:typeof characterLabList!=='undefined'?characterLabList.length:0,
   grok:pendingGrok
  };
 }
@@ -125,7 +132,7 @@ function patchSlot(selector,html){const el=document.querySelector(selector);if(!
 function renderView(){
  if(typeof captureWebStudioDraft==='function')captureWebStudioDraft();
  const stage=$('#viewStage');if(!stage)return;
- let content=errorMessage?`<div class="page"><div class="error">${esc(errorMessage)}<div class="actions" style="margin-top:12px"><button data-action="reload">重试载入</button><button data-action="backup">导出当前草稿</button></div></div></div>`:view==='publishing'?publishingPage():view==='grok'?grokPage():view==='editor'?editor():view==='reference'?referencePage():view==='inspiration'?inspirationPage():view==='accounts'?matrixAccountPage():view==='review'?reviewPage():view==='settings'?settingsPage():view==='production'?productionPage():view==='topics'||view==='creation'?taskPage():home();
+ let content=errorMessage?`<div class="page"><div class="error">${esc(errorMessage)}<div class="actions" style="margin-top:12px"><button data-action="reload">重试载入</button><button data-action="backup">导出当前草稿</button></div></div></div>`:view==='publishing'?publishingPage():view==='grok'?grokPage():view==='editor'?editor():view==='reference'?referencePage():view==='characters'?(typeof characterLabPage==='function'?characterLabPage():''):view==='inspiration'?inspirationPage():view==='accounts'?matrixAccountPage():view==='review'?reviewPage():view==='settings'?settingsPage():view==='production'?productionPage():view==='topics'||view==='creation'?taskPage():home();
  stage.innerHTML=content;
  if(view==='grok'&&typeof restoreWebStudioDraft==='function')restoreWebStudioDraft();
  if(['creation','editor'].includes(view)){
@@ -229,7 +236,8 @@ function materialLibraryPage(){
 }
 function materialDetail(r){
  const p=r.payload,links=materialLinks(r.id),target=tasks().find(t=>t.id===materialTargetId),targets=tasks().slice().sort((a,b)=>String(b.day||'').localeCompare(String(a.day||'')));
- return `<header><div><span class="material-detail-kicker">素材详情</span><h2>${esc(toSimple(p.title))}</h2></div><button data-material-edit="${esc(r.id)}">编辑资料</button></header><div class="material-detail-body">${materialStatus(p.status)}<dl><dt>素材类型</dt><dd>${esc(p.type||'未分类')}</dd><dt>项目 / 材料编号</dt><dd>${esc(toSimple(p.project||'待登记'))}</dd><dt>来源 / 授权说明</dt><dd>${esc(toSimple(p.source||'待补充'))}</dd><dt>文件位置或网页</dt><dd class="material-location">${safeLink(p.location)}</dd></dl><details class="material-notes" ${p.notes?'open':''}><summary>说明 / 待核实信息</summary><p>${esc(toSimple(p.notes||'尚未填写说明。'))}</p></details><section class="material-linker"><h3>关联到选题</h3><label class="material-sr-only" for="material-target-task">选择关联选题</label><select id="material-target-task" data-material-target><option value="">请选择一条选题</option>${targets.map(t=>`<option value="${esc(t.id)}" ${t.id===materialTargetId?'selected':''}>${esc(t.day)} · ${esc(t.payload.title)}</option>`).join('')}</select><button class="wide" data-material-associate="${esc(r.id)}" ${!target||links.some(t=>t.id===target.id)?'disabled':''}>${target&&links.some(t=>t.id===target.id)?'已关联到该选题':'关联选题'}</button></section><section class="material-related"><h3>已关联内容 <span>${links.length}</span></h3>${links.map(t=>`<button data-open="${esc(t.id)}"><strong>${esc(toSimple(t.payload.title))}</strong><small>${esc(t.day)} · ${contentChannel(t.payload).short} · ${esc(t.payload.status)}</small></button>`).join('')||'<p>还没有关联内容。</p>'}</section><details class="material-management"><summary>记录管理</summary><p>移除后可在已移除记录中恢复。</p><button class="danger" data-reference-remove="${esc(r.id)}">移除记录</button></details></div>`;
+ const isCharCard=/^\/api\/characters\/[^/]+\/media\//.test(p.location||'');
+ return `<header><div><span class="material-detail-kicker">素材详情</span><h2>${esc(toSimple(p.title))}</h2></div><button data-material-edit="${esc(r.id)}">编辑资料</button></header><div class="material-detail-body">${materialStatus(p.status)}${isCharCard?`<img class="material-card-preview" src="${esc(p.location)}" alt="${esc(toSimple(p.title))}" loading="lazy">`:''}<dl><dt>素材类型</dt><dd>${esc(p.type||'未分类')}</dd><dt>项目 / 材料编号</dt><dd>${esc(toSimple(p.project||'待登记'))}</dd><dt>来源 / 授权说明</dt><dd>${esc(toSimple(p.source||'待补充'))}</dd><dt>文件位置或网页</dt><dd class="material-location">${safeLink(p.location)}</dd></dl><details class="material-notes" ${p.notes?'open':''}><summary>说明 / 待核实信息</summary><p>${esc(toSimple(p.notes||'尚未填写说明。'))}</p></details><section class="material-linker"><h3>关联到选题</h3><label class="material-sr-only" for="material-target-task">选择关联选题</label><select id="material-target-task" data-material-target><option value="">请选择一条选题</option>${targets.map(t=>`<option value="${esc(t.id)}" ${t.id===materialTargetId?'selected':''}>${esc(t.day)} · ${esc(t.payload.title)}</option>`).join('')}</select><button class="wide" data-material-associate="${esc(r.id)}" ${!target||links.some(t=>t.id===target.id)?'disabled':''}>${target&&links.some(t=>t.id===target.id)?'已关联到该选题':'关联选题'}</button></section><section class="material-related"><h3>已关联内容 <span>${links.length}</span></h3>${links.map(t=>`<button data-open="${esc(t.id)}"><strong>${esc(toSimple(t.payload.title))}</strong><small>${esc(t.day)} · ${contentChannel(t.payload).short} · ${esc(t.payload.status)}</small></button>`).join('')||'<p>还没有关联内容。</p>'}</section><details class="material-management"><summary>记录管理</summary><p>移除后可在已移除记录中恢复。</p><button class="danger" data-reference-remove="${esc(r.id)}">移除记录</button></details></div>`;
 }
 function materialDemandItems(date){return tasks().filter(t=>t.day===date&&materialMatches(t)).map(t=>{let elapsed=0;return {task:t,needs:(t.payload.stages||[]).flatMap((s,i)=>{const start=elapsed;elapsed+=Number(s.seconds)||0;return s.material&&s.material.trim()&&s.material.trim()!=='无'?[{...s,index:i,start,end:elapsed}]:[]})};}).filter(t=>t.needs.length);}
 function materialDemandText(text){const value=toSimple(text);return value.length>70?`<details class="material-demand-description"><summary><span>${esc(value)}</span><small>展开 ⌄</small></summary><p>${esc(value)}</p></details>`:`<p>${esc(value)}</p>`;}
