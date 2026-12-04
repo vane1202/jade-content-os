@@ -54,3 +54,25 @@ test('home can render before the later intelligence script initializes',()=>{con
 
 test('video reading list has one ordered reading column, preserves filters and keeps advertisements separate',()=>{const {ctx,run}=setup();ctx.reachFeed.items=[{id:'v',title:'翡翠工序参考',url:'https://example.test/video',platform:'YouTube',collectedAt:'2026-10-20T01:00:00Z'},{id:'a',title:'广告标题',url:'https://example.test/ad',platform:'Facebook',contentType:'ad'}];run("signalTab='video'");const html=ctx.signalsPage();assert.ok(html.includes('class="intel-video-list"'));assert.ok(html.includes('列表序号 1'));assert.ok(html.includes('data-reach-save="v"'));assert.ok(!html.includes('广告标题'));assert.ok(!html.includes('原始样本</span>'));assert.ok(html.includes('social-platform'));run("signalTab='ads'");const ads=ctx.signalsPage();assert.ok(ads.includes('广告标题'));assert.ok(!ads.includes('intel-video-row'));});
 test('video reading rows escape untrusted text, block unsafe URLs and retain zero and missing metrics distinctly',()=>{const {ctx}=setup();const html=ctx.intelVideoRow({id:'safe',title:'<img src=x onerror=bad> 翡翠',url:'javascript:alert(1)',author:'<script>bad</script>',_provider:'reach',platform:'YouTube',metrics:{views:0}},0);assert.ok(!html.includes('<img'));assert.ok(!html.includes('<script>'));assert.ok(!html.includes('href="javascript:'));assert.ok(html.includes('播放 0'));assert.ok(html.includes('点赞 未返回'));assert.ok(html.includes('data-reach-save="safe"'));assert.ok(html.includes('<details'));});
+
+test('stale Facebook ads show history notice, advertiser fallback search and prune banner while fresh ads stay normal',()=>{
+ const {ctx,run}=setup();
+ const staleDate=new Date(Date.now()-40*86400000).toISOString();
+ const freshDate=new Date().toISOString();
+ ctx.reachFeed.local=true;
+ ctx.reachFeed.items=[{id:'fb-stale',platform:'Facebook',contentType:'ad',adId:'111',title:'旧广告文案',author:'葉子珠寶',adStatus:'投放中',collectedAt:staleDate,url:'https://www.facebook.com/ads/library/?id=111',_provider:'reach'}];
+ run("signalTab='ads'");
+ const stalePage=ctx.signalsPage();
+ assert.ok(stalePage.includes('intel-ad-stale-banner'));
+ assert.ok(stalePage.includes('历史快照'));
+ assert.ok(stalePage.includes('搜该广告主'));
+ assert.ok(stalePage.includes('原广告链'));
+ assert.ok(stalePage.includes('清理这 1 条过期快照'));
+
+ ctx.reachFeed.items=[{id:'fb-fresh',platform:'Facebook',contentType:'ad',adId:'222',title:'新广告文案',author:'新商家',adStatus:'投放中',collectedAt:freshDate,url:'https://www.facebook.com/ads/library/?id=222',_provider:'reach'}];
+ const freshPage=ctx.signalsPage();
+ assert.equal(freshPage.includes('intel-ad-stale-banner'),false);
+ assert.ok(freshPage.includes('投放中'));
+ assert.ok(freshPage.includes('查看广告'));
+ assert.equal(freshPage.includes('历史快照'),false);
+});

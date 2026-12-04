@@ -120,6 +120,7 @@ try{
   if(req.method==='POST'&&url.pathname==='/api/reach/check')return reply(await reachCollector.check());
   if(req.method==='POST'&&url.pathname==='/api/reach/config')return reply(reachCollector.save(data));
   if(req.method==='POST'&&url.pathname==='/api/reach/run')return reply(reachCollector.start());
+  if(req.method==='POST'&&url.pathname==='/api/reach/prune-stale-ads')return reply(reachCollector.pruneStaleAds(data?.maxDays));
   if(req.method==='POST'&&url.pathname==='/api/social/config')return reply(social.save(data));
   if(req.method==='POST'&&url.pathname==='/api/social/run')return reply(await social.tick(true));
   if(req.method==='POST'&&url.pathname==='/api/social/resolve')return reply(social.resolve());

@@ -19,7 +19,7 @@ export function readAdsDocument(limit=10){
    const status=text.match(/(?:^|\n)(投放中|正在投放|Active|使用中)(?:\n|$)/i)?.[1]||null;
    const started=text.match(/(\d{4}年\d{1,2}月\d{1,2}日)(?:开始投放|開始刊登|開始投放)/)?.[1]||text.match(/Started running on ([^\n]+)/i)?.[1]||null;
    const cta=buttons.find(t=>/^(发消息|發送訊息|发送 WhatsApp 消息|Send message|Send WhatsApp message|详细了解|瞭解詳情|Learn more)$/i.test(t))||null;
-   rows.push({adId:id,text:copy.slice(0,2000)||text.slice(0,2000),author:clean(authorLink?.innerText)||null,status,startedAt:started,cta,format:card.querySelector('video,[aria-label="Video player"]')?'视频':'类型未确认',url:'https://www.facebook.com/ads/library/?id='+id,searchUrl:location.href});seen.add(id);break;
+   rows.push({adId:id,text:copy.slice(0,2000)||text.slice(0,2000),author:clean(authorLink?.innerText)||null,authorUrl:authorLink?.href||null,status,startedAt:started,cta,format:card.querySelector('video,[aria-label="Video player"]')?'视频':'类型未确认',url:'https://www.facebook.com/ads/library/?id='+id,searchUrl:location.href});seen.add(id);break;
   }
   if(rows.length>=limit)break;
  }
@@ -35,4 +35,18 @@ export function normalizeFacebookAd(r,query,now=Date.now(),options={}){
  const scope=isJade?'jade':'cross_ad';
  const angle=isJade?'广告参考：拆解开头、产品展示与咨询引导；广告主的货源、价格和售后承诺不可照搬。投放中不代表广告效果好。':'跨品类广告参考：只借鉴前3秒钩子、痛点推进与咨询转化结构；禁止照搬原广告的商品事实、价格或承诺。';
  return {id:'fb-ad-'+id,platform:'Facebook',title:text,author:(author||'广告主未返回').slice(0,150),url:'https://www.facebook.com/ads/library/?id='+id,searchUrl:facebookAdsUrl(query),adId:id,adStatus:typeof r.status==='string'?r.status:null,startedAt:typeof r.startedAt==='string'?r.startedAt:null,cta:typeof r.cta==='string'?r.cta:null,format:r.format==='视频'?'视频':'类型未确认',publishedAt:null,collectedAt:new Date(now).toISOString(),metrics:{views:null,likes:null,comments:null,shares:null},rawMetrics:{},contentType:'ad',scope,query,provider:'Facebook广告资料库 / Agent-Reach',region:'ALL全部地区；台湾相关性待核验',angle};
+}
+export function facebookAuthorAdsUrl(author){
+ const q=String(author||'').trim();
+ if(!q||['广告主未返回','作者未返回','未返回'].includes(q))return null;
+ const u=new URL('https://www.facebook.com/ads/library/');
+ for(const [k,v] of Object.entries({active_status:'active',ad_type:'all',country:'ALL',is_targeted_country:'false',media_type:'all',q,search_type:'keyword_unordered'}))u.searchParams.set(k,v);
+ return u.href;
+}
+export function isFacebookAdStale(item,now=Date.now(),maxDays=14){
+ if(!item||(item.platform!=='Facebook'&&item.contentType!=='ad'&&!item.adId))return false;
+ if(!item.collectedAt)return false;
+ const ts=Date.parse(item.collectedAt);
+ if(!Number.isFinite(ts))return false;
+ return (now-ts)>=maxDays*86400000;
 }

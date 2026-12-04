@@ -6,7 +6,7 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {createHash} from 'node:crypto';
 import {mergeSocial} from '../src/social-data.js';
-import {normalizeFacebookAd,facebookAdsUrl} from '../src/facebook-ads.js';
+import {normalizeFacebookAd,facebookAdsUrl,isFacebookAdStale} from '../src/facebook-ads.js';
 
 const exec=promisify(execFile);
 const user=os.homedir();
@@ -138,7 +138,9 @@ export function createReachCollector(dir,runner=runReachCli){
  const write=s=>{fs.writeFileSync(file+'.tmp',JSON.stringify(s,null,2));fs.renameSync(file+'.tmp',file);};
  let busy=false,checking=false,progress=null;
  const mergedSettings=raw=>({...defaults,...(raw||{}),platforms:Array.isArray(raw?.platforms)&&raw.platforms.length?raw.platforms:[...defaults.platforms],viralKeywords:Array.isArray(raw?.viralKeywords)?raw.viralKeywords:[...defaults.viralKeywords],facebookQueries:Array.isArray(raw?.facebookQueries)&&raw.facebookQueries.length?raw.facebookQueries:[raw?.facebookQuery||defaults.facebookQuery]});
- const status=()=>{const s=read(),cfg=mergedSettings(s.settings);return {...s,settings:cfg,facebookSourceUrl:facebookAdsUrl(cfg.facebookQuery||'珠宝翡翠'),items:(s.items||[]).filter(i=>i.platform!=='Facebook'||i.contentType==='ad'),local:true,busy,checking,progress,configured:!!cfg.profile,nextRunAt:cfg.enabled&&s.lastAttempt?new Date(Date.parse(s.lastAttempt)+cfg.intervalHours*3600000).toISOString():null};};
+ const isManualImport=i=>i?.provider==='手动导入链接';
+ const isFbAd=i=>i?.platform==='Facebook'&&(i?.contentType==='ad'||!!i?.adId);
+ const status=()=>{const s=read(),cfg=mergedSettings(s.settings),visibleItems=(s.items||[]).filter(i=>i.platform!=='Facebook'||i.contentType==='ad');return {...s,settings:cfg,facebookSourceUrl:facebookAdsUrl(cfg.facebookQuery||'珠宝翡翠'),items:visibleItems,staleAdCount:visibleItems.filter(i=>isFbAd(i)&&!isManualImport(i)&&isFacebookAdStale(i)).length,local:true,busy,checking,progress,configured:!!cfg.profile,nextRunAt:cfg.enabled&&s.lastAttempt?new Date(Date.parse(s.lastAttempt)+cfg.intervalHours*3600000).toISOString():null};};
 
  async function check(){
   if(busy)throw Error('采集进行中，请结束后检查连接');
@@ -195,6 +197,10 @@ export function createReachCollector(dir,runner=runReachCli){
      const output=await runner('cli',['--profile',c.profile,...cmd,'--limit',String(c.limit),'-f','json','--window','background']);
      const data=JSON.parse(output);if(!Array.isArray(data))throw Error('搜索返回格式与当前适配器不匹配');
      const items=data.map(r=>normalizeReach(r,platform,keyword,Date.now(),{crossCategory:c.crossCategory})).filter(Boolean);
+     if(platform==='Facebook'&&items.length>0){
+      const nowMs=Date.now();
+      s.items=(s.items||[]).filter(old=>!(isFbAd(old)&&!isManualImport(old)&&(old.query===keyword||isFacebookAdStale(old,nowMs,14))));
+     }
      s.items=mergeSocial(s.items,items);s.updatedAt=new Date().toISOString();
      progress.completed++;progress.matched+=items.length;
      if(items.length)s.connection.verifiedSearch=true;
@@ -226,11 +232,21 @@ export function createReachCollector(dir,runner=runReachCli){
   return item;
  }
 
+ function pruneStaleAds(maxDays=14){
+  const days=Math.max(1,Math.min(365,Number(maxDays)||14));
+  const s=read(),before=(s.items||[]).length,nowMs=Date.now();
+  s.items=(s.items||[]).filter(i=>!(isFbAd(i)&&!isManualImport(i)&&isFacebookAdStale(i,nowMs,days)));
+  const removed=before-s.items.length;
+  if(removed>0)write(s);
+  return {...status(),removed};
+ }
+
  return {
   status,
   check,
   start,
   addImportedItem,
+  pruneStaleAds,
   save(d){
    if(busy)throw Error('采集进行中，请结束后更改设置');
    const s=read(),c=validateReachConfig(d);

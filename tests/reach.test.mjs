@@ -14,3 +14,55 @@ test('connection check discovers profiles but never performs search or chooses a
 test('saved settings and observations survive restart without executing CLI',()=>{const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jade-reach-'));try{let calls=0;let c=createReachCollector(dir,async()=>{calls++;return '';});c.save({profile:'',keywords:['翡翠訂製'],limit:5,intervalHours:12,enabled:false});c=createReachCollector(dir,async()=>{calls++;return '';});assert.equal(c.status().settings.keywords[0],'翡翠訂製');c.tick();assert.equal(calls,0);assert.equal(c.status().items.length,0);}finally{fs.rmSync(dir,{recursive:true,force:true});}});
 
 test('safe diagnostics distinguish navigation refusal from absent Facebook cards',()=>{assert.match(reachCliError({stderr:'Navigation rejected. token=hidden'}),/拒绝OpenCLI导航/);assert.match(reachCliError({stderr:'No visible ad cards extracted; token=hidden'}),/可见广告卡片/);assert.equal(reachCliError({stderr:'Navigation rejected. token=hidden'}).includes('hidden'),false);});
+
+test('pruneStaleAds removes only old non-manual Facebook ads and successful FB collection replaces stale/same-query ads',async()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jade-reach-prune-'));
+ try{
+  const oldDate=new Date(Date.now()-40*86400000).toISOString();
+  const freshDate=new Date(Date.now()-2*86400000).toISOString();
+  fs.writeFileSync(path.join(dir,'agent-reach.json'),JSON.stringify({
+   settings:{profile:'p1',keywords:['翡翠'],viralKeywords:[],facebookQuery:'珠宝翡翠',facebookQueries:['珠宝翡翠'],platforms:['Facebook'],crossCategory:true,limit:5,intervalHours:6,enabled:false},
+   items:[
+    {id:'fb-ad-1',platform:'Facebook',contentType:'ad',adId:'1',title:'旧翡翠广告',url:'https://www.facebook.com/ads/library/?id=1',query:'珠宝翡翠',collectedAt:oldDate,provider:'Facebook广告资料库 / Agent-Reach'},
+    {id:'fb-ad-2',platform:'Facebook',contentType:'ad',adId:'2',title:'同词近期广告',url:'https://www.facebook.com/ads/library/?id=2',query:'珠宝翡翠',collectedAt:freshDate,provider:'Facebook广告资料库 / Agent-Reach'},
+    {id:'fb-ad-manual',platform:'Facebook',contentType:'ad',adId:'3',title:'手动导入广告',url:'https://www.facebook.com/ads/library/?id=3',query:'手工',collectedAt:oldDate,provider:'手动导入链接'},
+    {id:'tk-1',platform:'TikTok',contentType:'video',title:'抖音旧视频',url:'https://www.tiktok.com/@a/video/1',collectedAt:oldDate,provider:'Agent-Reach / OpenCLI'}
+   ],
+   connection:{profiles:[{id:'p1',label:'p1'}]},
+   errors:[],
+   lastAttempt:null,
+   updatedAt:oldDate
+  }));
+  const failRunner=async()=>{throw Error('boom');};
+  const cFail=createReachCollector(dir,failRunner);
+  assert.equal(cFail.status().staleAdCount,1);
+  cFail.start();
+  await new Promise(r=>setTimeout(r,30));
+  assert.equal(cFail.status().items.length,4);
+
+  const pruned=cFail.pruneStaleAds(14);
+  assert.equal(pruned.removed,1);
+  assert.equal(pruned.staleAdCount,0);
+  assert.deepEqual(pruned.items.map(i=>i.id).sort(),['fb-ad-2','fb-ad-manual','tk-1']);
+
+  fs.writeFileSync(path.join(dir,'agent-reach.json'),JSON.stringify({
+   ...JSON.parse(fs.readFileSync(path.join(dir,'agent-reach.json'),'utf8')),
+   lastAttempt:null,
+   items:[
+    {id:'fb-ad-1',platform:'Facebook',contentType:'ad',adId:'1',title:'旧翡翠广告',url:'https://www.facebook.com/ads/library/?id=1',query:'另一词',collectedAt:oldDate,provider:'Facebook广告资料库 / Agent-Reach'},
+    {id:'fb-ad-2',platform:'Facebook',contentType:'ad',adId:'2',title:'同词近期广告',url:'https://www.facebook.com/ads/library/?id=2',query:'珠宝翡翠',collectedAt:freshDate,provider:'Facebook广告资料库 / Agent-Reach'},
+    {id:'fb-ad-manual',platform:'Facebook',contentType:'ad',adId:'3',title:'手动导入广告',url:'https://www.facebook.com/ads/library/?id=3',query:'手工',collectedAt:oldDate,provider:'手动导入链接'},
+    {id:'tk-1',platform:'TikTok',contentType:'video',title:'TikTok视频',url:'https://www.tiktok.com/@a/video/1',collectedAt:oldDate,provider:'Agent-Reach / OpenCLI'}
+   ]
+  }));
+  const okCollector=createReachCollector(dir,async()=>JSON.stringify([{adId:'999999',text:'全新投流广告翡翠手镯',author:'新商家',status:'投放中',startedAt:'2026年12月2日',format:'视频'}]));
+  okCollector.start();
+  await new Promise(r=>setTimeout(r,50));
+  const ids=okCollector.status().items.map(i=>i.id);
+  assert.ok(ids.includes('fb-ad-999999'));
+  assert.ok(ids.includes('fb-ad-manual'));
+  assert.ok(ids.includes('tk-1'));
+  assert.equal(ids.includes('fb-ad-1'),false);
+  assert.equal(ids.includes('fb-ad-2'),false);
+ }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});

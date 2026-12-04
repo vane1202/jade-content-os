@@ -109,6 +109,23 @@ function intelMedia(){
 }
 
 function intelIsAd(i){return i.contentType==='ad'||!!i.adId;}
+function intelAdAgeDays(i){
+ if(!i?.collectedAt)return null;
+ const ts=Date.parse(i.collectedAt);
+ return Number.isFinite(ts)?Math.max(0,Math.floor((Date.now()-ts)/86400000)):null;
+}
+function intelIsStaleAd(i,maxDays=14){
+ if(!intelIsAd(i)||i?.platform!=='Facebook')return false;
+ const days=intelAdAgeDays(i);
+ return days!==null&&days>=maxDays;
+}
+function intelAdFallbackSearchUrl(i){
+ const author=String(i?.author||'').trim();
+ if(author&&!['广告主未返回','作者未返回','未返回'].includes(author)){
+  return 'https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=ALL&is_targeted_country=false&media_type=all&q='+encodeURIComponent(author)+'&search_type=keyword_unordered';
+ }
+ return /^https:\/\/www\.facebook\.com\/ads\/library\//i.test(i?.searchUrl||'')?i.searchUrl:'';
+}
 
 function intelPreviewVideos(items){
  const readable=items.filter(i=>toSimple(i.title||'').replace(/#[^\s#]+/gu,'').trim().length>=8),pool=readable.length?readable:items,first=pool[0];
@@ -176,18 +193,25 @@ function intelSignalCard(i){
 function intelMediaMetricsPills(i){
  const metric=k=>{const m=reachMetricObservation(i,k);return m.value===null?'未返回':(m.approximate?'约':'')+m.value.toLocaleString('zh-CN');};
  if(intelIsAd(i)){
-  return `<div class="intel-metrics-bar"><span class="intel-metric-pill">${esc(i.adStatus||'投放中')}</span>${i.startedAt?`<span class="intel-metric-pill mono">始于 ${esc(i.startedAt)}</span>`:''}${i.format?`<span class="intel-metric-pill">${esc(i.format)}</span>`:''}</div>`;
+  if(intelIsStaleAd(i)){
+   const age=intelAdAgeDays(i);
+   return `<div class="intel-metrics-bar"><span class="intel-metric-pill is-stale" title="Meta 广告库对已停投的普通商业广告会自动下架，原链接可能提示「广告不在广告库中」；本地文案仍可拆解结构，也可点「搜该广告主」看最新在投广告。">历史快照 · ${age}天前采集（可能已停投）</span>${i.startedAt?`<span class="intel-metric-pill mono">始于 ${esc(i.startedAt)}</span>`:''}${i.format?`<span class="intel-metric-pill">${esc(i.format)}</span>`:''}</div>`;
+  }
+  const cDate=i.collectedAt?intelShortDate(i.collectedAt):'';
+  return `<div class="intel-metrics-bar"><span class="intel-metric-pill">${esc(i.adStatus||'投放中')}</span>${cDate?`<span class="intel-metric-pill mono">采集于 ${esc(cDate)}</span>`:''}${i.startedAt?`<span class="intel-metric-pill mono">始于 ${esc(i.startedAt)}</span>`:''}${i.format?`<span class="intel-metric-pill">${esc(i.format)}</span>`:''}</div>`;
  }
  return `<div class="intel-metrics-bar"><span class="intel-metric-pill mono">播放 ${esc(metric('views'))}</span><span class="intel-metric-pill mono">点赞 ${esc(metric('likes'))}</span><span class="intel-metric-pill mono">评论 ${esc(metric('comments'))}</span></div>`;
 }
 
 function intelMediaCard(i){
  const rawTitle=toSimple(i.title||'未返回标题'),shortTitle=rawTitle.replace(/#[^\s#]+/gu,'').trim()||rawTitle,ad=intelIsAd(i),saved=rows.some(r=>r.id===i.id&&!r.payload?.archived),promoted=intelPromotedTask(i.id);
+ const staleAd=ad&&intelIsStaleAd(i),adFallback=ad?intelAdFallbackSearchUrl(i):'';
  const ch=intelResolveChannel(i),cm=intelChannelMeta(ch);
  const scopeBadge=typeof viralScopeBadgeHtml==='function'?viralScopeBadgeHtml(i):'';
  const existingStruct=typeof findStructureForMedia==='function'?findStructureForMedia(i):null;
  const structBtn=existingStruct?`<button type="button" class="quiet button-small" data-structure-detail="${esc(existingStruct.id)}">✓ 查看结构</button>`:(typeof openViralAnalyzeModal==='function'?`<button type="button" class="quiet button-small" data-viral-analyze="${esc(i.id)}">⚡ 拆解结构</button>`:'');
  const metric=k=>{const m=reachMetricObservation(i,k);return m.value===null?'未返回':(m.approximate?'约':'')+m.value.toLocaleString('zh-CN');};
+ const adLinks=staleAd?`${adFallback?intelLink(adFallback,'搜该广告主'):''}${intelLink(i.url,'原广告链')}`:`${intelLink(i.url,'查看广告')}${adFallback?intelLink(adFallback,'同主在投'):''}`;
  return `<article class="intel-card intel-item intel-media-item ${ad?'intel-ad':''} ${saved?'is-saved':''} ${promoted?'is-promoted':''}" data-intel-saved="${saved}">
   <div class="intel-card-head">
    <div class="intel-card-badges">
@@ -204,7 +228,7 @@ function intelMediaCard(i){
    <div class="intel-detail-body">
     <p>原始标题：${esc(rawTitle)}</p>
     <p>来源：${esc(i.provider||i._provider)}<br>作者 / 广告主：${esc(i.author||'未返回')}</p>
-    ${ad?`<p>资料库编号：${esc(i.adId||'未返回')}<br>投放状态：${esc(i.adStatus||'未返回')}<br>开始投放：${esc(i.startedAt||'未返回')}<br>形式：${esc(i.format||'未返回')} · CTA：${esc(i.cta||'未返回')}</p>`:`<p>播放 ${metric('views')} · 点赞 ${metric('likes')}<br>评论 ${metric('comments')} · 分享 ${metric('shares')}</p><p>原始指标：${esc(JSON.stringify(i.rawMetrics||{}))}</p>`}
+    ${ad?`<p>资料库编号：${esc(i.adId||'未返回')}<br>采集时状态：${esc(i.adStatus||'未返回')}${staleAd?'（该快照采集于 '+intelAdAgeDays(i)+' 天前，Meta 对已停投非欧盟广告会自动下架）':''}<br>开始投放：${esc(i.startedAt||'未返回')}<br>形式：${esc(i.format||'未返回')} · CTA：${esc(i.cta||'未返回')}</p>`:`<p>播放 ${metric('views')} · 点赞 ${metric('likes')}<br>评论 ${metric('comments')} · 分享 ${metric('shares')}</p><p>原始指标：${esc(JSON.stringify(i.rawMetrics||{}))}</p>`}
     <p>发布时间：${esc(i.publishedAt?intelDate(i.publishedAt):'未返回')} · 采集时间：${esc(intelDate(i.collectedAt))}</p>
     <p>${esc(i.angle||'内容与实际效果待核实。')}</p>
    </div>
@@ -216,7 +240,7 @@ function intelMediaCard(i){
    </div>
    <div class="intel-card-secondary-actions">
     <button class="intel-save ${saved?'is-saved':''}" data-${i._provider}-save="${esc(i.id)}" aria-label="${saved?'已收藏':'收藏'}：${esc(i.title)}" ${saved?'disabled':''}>${saved?'已收藏':'收藏'}</button>
-    ${intelLink(i.url,ad?'查看广告':'查看视频')}
+    ${ad?adLinks:intelLink(i.url,'查看视频')}
     <button type="button" class="quiet button-small" data-signal-ignore="${esc(i.id)}">忽略</button>
    </div>
   </footer>
@@ -337,7 +361,7 @@ function intelUnifiedFeed(){
   take(signalList,'signal',s,s.id,s.title,s.url,intelResolveChannel(s),s.publishedAt||s.collectedAt||'',typeof creativeLeadKind==='function'?creativeLeadKind(s):null);
  }
  const rawMedia=intelMedia().filter(i=>intelLaneMatch(i)).slice().sort((a,b)=>{
-  const score=m=>(reachMetricObservation(m,'views').value??0)+(reachMetricObservation(m,'likes').value??0)*20+(intelIsAd(m)?500:0);
+  const score=m=>(reachMetricObservation(m,'views').value??0)+(reachMetricObservation(m,'likes').value??0)*20+(intelIsAd(m)?500:0)-(intelIsStaleAd(m)?100000:0);
   return score(b)-score(a);
  });
  for(const m of rawMedia){
@@ -512,10 +536,13 @@ function signalsBodyHtml(){
   const list=(isAd?ads:videos).filter(intelScopeMatches);
   const platforms=[...new Set(list.map(i=>i.platform).filter(Boolean))];
   const filtered=list.filter(i=>socialPlatform==='all'||i.platform===socialPlatform);
-  const shown=isAd?filtered:filtered.slice().sort((a,b)=>{
+  const shown=isAd?filtered.slice().sort((a,b)=>String(b.collectedAt||'').localeCompare(String(a.collectedAt||''))):filtered.slice().sort((a,b)=>{
    if(signalVideoSort==='collectedAt')return String(b.collectedAt||'').localeCompare(String(a.collectedAt||''));
    return (reachMetricObservation(b,signalVideoSort).value??-1)-(reachMetricObservation(a,signalVideoSort).value??-1);
   });
+  const staleAds=isAd?shown.filter(i=>intelIsStaleAd(i)):[];
+  const fbSource=(typeof reachFeed!=='undefined'&&reachFeed?.facebookSourceUrl)||'https://www.facebook.com/ads/library/';
+  const staleBanner=staleAds.length?`<div class="intel-ad-stale-banner" role="status"><div><strong>当前有 ${staleAds.length} 条为 14 天前采集的旧广告快照</strong><p class="caption">Meta 广告库对已停投的非欧盟商业广告会自动下架，点原链接会提示「广告不在广告库中」；本地保存的广告文案仍可用「⚡ 拆解结构」，或点每条卡片的「搜该广告主」看其最新在投广告。</p></div><div class="actions">${typeof reachFeed!=='undefined'&&reachFeed?.local?`<button type="button" class="button-small" data-reach-prune-stale>清理这 ${staleAds.length} 条过期快照</button>`:''}<a class="quiet button-small" href="${esc(fbSource)}" target="_blank" rel="noopener noreferrer">打开 FB 实时广告库 ↗</a><button type="button" class="quiet button-small" data-signal-tab="manage">去重新采集最新广告 →</button></div></div>`:'';
   const manualVideos=inspirations().filter(i=>i.payload?.signalType==='video'&&!i.payload?.provider&&intelMatches(i.payload)&&intelLaneMatch(i)&&(!signalOnlyUnconverted||!intelPromotedTask(i.id)));
   const toolbar=`<div class="intel-detail-toolbar">
    <div class="intel-subtabs" role="group" aria-label="样本类型切换">
@@ -540,7 +567,7 @@ function signalsBodyHtml(){
    <button type="button" class="intel-pill ${scopeVal==='cross'?'is-active':''}" data-viral-scope="cross">跨品类爆款 & 广告</button>
    <button type="button" class="intel-pill ${scopeVal==='jade'?'is-active':''}" data-viral-scope="jade">仅翡翠垂类</button>
   </div></div>`;
-  return `${toolbar}${scopeBar}
+  return `${toolbar}${scopeBar}${staleBanner}
   <div class="${isAd?'intel-card-grid intel-full-list':'intel-video-list'}">${(isAd?shown.map(intelMediaCard):shown.map(intelVideoRow)).join('')||intelEmpty(reachError||socialError||'没有符合条件的样本，点击右上角「＋ 导入爆款链接」或前往「采集管理」更新。')}</div>
   ${!isAd&&manualVideos.length?`<h2 class="intel-subheading">手动登记的视频线索</h2><div class="intel-card-grid intel-full-list">${manualVideos.map(intelSavedCard).join('')}</div>`:''}
   <p class="intel-compliance-foot">${isAd?'广告样本仅拆解钩子、痛点与咨询结构（借结构不借事实），切勿照搬原商品承诺。':'指标仅展示平台实际返回的数值（缺失显示“未返回”），点击「⚡ 拆解结构」可用本机 Codex 沉淀复用骨架。'}</p>`;
