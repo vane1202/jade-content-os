@@ -13,6 +13,7 @@ import {createWebPlanService} from './codex-web-service.mjs';
 import {createScriptService} from './codex-script-service.mjs';
 import {createPublishingService} from './publishing-service.mjs';
 import {createCharacterLabService} from './character-lab-service.mjs';
+import {createViralStructureService} from './viral-structure-service.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -35,6 +36,7 @@ const scriptService=createScriptService(dir,read,write);
 const webPlanService=createWebPlanService(dir,read);
 const publishing=createPublishingService(dir);
 const characterLab=createCharacterLabService(dir,read,write);
+const viralStructures=createViralStructureService(dir,{onImportItem:item=>reachCollector.addImportedItem(item)});
 const matrixEnvironments=createMatrixEnvironments(read);
 function topicSignals(){const all=[...inspirationFeed.cached().filter(i=>i.type!=='news'||creativeLeadKind(i))];for(const f of ['agent-reach.json','social-feed.json']){try{const cache=JSON.parse(fs.readFileSync(path.join(dir,f),'utf8'));all.push(...(cache.items||[]).filter(i=>i.platform!=='Facebook'||i.contentType==='ad'));}catch{}}return all;}
 const topicService=createTopicService(dir,read,write,topicSignals,undefined,createTopicResearch());
@@ -57,6 +59,11 @@ try{
  if(charJobMatch)return reply(characterLab.getJob(decodeURIComponent(charJobMatch[1])));
  const charDeleteMatch=req.method==='DELETE'&&url.pathname.match(/^\/api\/characters\/([^/]+)$/);
  if(charDeleteMatch)return reply(characterLab.remove(decodeURIComponent(charDeleteMatch[1])));
+ if(req.method==='GET'&&url.pathname==='/api/viral-structures')return reply({structures:viralStructures.list(),local:true});
+ const viralJobMatch=req.method==='GET'&&url.pathname.match(/^\/api\/viral-jobs\/([^/]+)$/);
+ if(viralJobMatch)return reply(viralStructures.getJob(decodeURIComponent(viralJobMatch[1])));
+ const viralDeleteMatch=req.method==='DELETE'&&url.pathname.match(/^\/api\/viral-structures\/([^/]+)$/);
+ if(viralDeleteMatch)return reply(viralStructures.remove(decodeURIComponent(viralDeleteMatch[1])));
  if(req.method==='GET'&&url.pathname==='/api/script-engines')return reply({engines:scriptEngines()});
  if(req.method==='GET'&&url.pathname==='/api/topic-engines')return reply({engines:topicEngines()});
  if(req.method==='GET'&&url.pathname==='/api/topic-reviews'){const reviews=planningReviews(state.items.filter(i=>i.kind!=='task'||i.payload.contentFormat!=='legacy_ads'&&(i.payload.channel!=='calm'||i.payload.contentFormat==='jade_story'||i.payload.story)));return reply({reviews,total:reviews.length,publication:reviews.filter(r=>r.recordType==='publication').length,summary:reviews.filter(r=>r.recordType==='content_summary').length,limit:15});}
@@ -90,6 +97,11 @@ try{
    if(action==='card-upload')return reply(characterLab.uploadCard(cid,data));
    if(action==='sync-reference')return reply(characterLab.syncToWorkspaceReference(cid));
   }
+  if(req.method==='POST'&&url.pathname==='/api/viral/import-url')return reply(await viralStructures.importUrl(data));
+  if(req.method==='POST'&&url.pathname==='/api/viral/analyze')return reply({job:viralStructures.startAnalyze(data)});
+  if(req.method==='POST'&&url.pathname==='/api/viral-structures')return reply({structure:viralStructures.createManual(data)});
+  const viralPutMatch=req.method==='PUT'&&url.pathname.match(/^\/api\/viral-structures\/([^/]+)$/);
+  if(viralPutMatch)return reply({structure:viralStructures.update(decodeURIComponent(viralPutMatch[1]),data)});
   if(req.method==='POST'&&url.pathname==='/api/drive/config')return reply(driveBackup.save(data));
   if(req.method==='POST'&&url.pathname==='/api/drive/restore')return reply(driveBackup.restore(data));
   if(req.method==='POST'&&url.pathname==='/api/signals/config')return reply({config:inspirationFeed.save(data)});
@@ -117,7 +129,7 @@ try{
   if(url.pathname==='/api/sync-plan'){if(!Array.isArray(data.items)||data.items.length>10000)throw Error('云端记录不完整');data.items.forEach(validateItem);const id=randomUUID();const plan=planSync(state.items,data.items,state.base,randomUUID);sessions.set(id,{snapshot:state.items,created:Date.now()});return reply({id,...plan});}
   if(url.pathname==='/api/sync-finish'){const session=sessions.get(data.id);if(!session||Date.now()-session.created>600000)throw Error('同步会话已过期，请重新同步');if(!Array.isArray(data.items))throw Error('同步结果不完整');data.items.forEach(validateItem);const result=finishSync(state.items,data.items,session.snapshot);write({...result,lastSync:new Date().toISOString()});sessions.delete(data.id);return reply({ok:true,count:result.items.length});}
  }
- if(req.method==='GET'&&url.pathname==='/'){res.setHeader('Content-Type','text/html;charset=utf-8');const readSource=name=>fs.readFileSync(path.join(root,'src',name),'utf8');return res.end(readSource('index.html').replace('/*__APP_CSS__*/',loadStyles(root)).replace('/*__APP_JS__*/',fs.readFileSync(path.join(root,'node_modules/opencc-js/dist/umd/t2cn.js'),'utf8')+'\n'+readSource('shooting-script-print.js').replace("import OpenCC from 'opencc-js/t2cn';",'').replaceAll('export ','')+'\n'+readSource('factory-policy.js').replaceAll('export ','')+'\n'+readSource('video-cover.js').replaceAll('export ','')+'\n'+readSource('creative-leads.js').replaceAll('export ','')+'\n'+readSource('factory-research.js').replaceAll('export ','')+'\n'+readSource('inspiration-origin.js').replaceAll('export ','')+'\n'+readSource('grok-prompt.js').replaceAll('export ','')+'\n'+readSource('app.js')+'\n'+readSource('sync-ui.js')+'\n'+readSource('drive-ui.js')+'\n'+readSource('signals-ui.js')+'\n'+readSource('social-ui.js')+'\n'+readSource('reach-ui.js')+'\n'+readSource('grok-web-ui.js')+'\n'+readSource('codex-script-ui.js')+'\n'+readSource('publishing-ui.js')+'\n'+readSource('matrix-ui.js')+'\n'+readSource('topic-codex-ui.js')+'\n'+readSource('character-lab-ui.js')));}
+ if(req.method==='GET'&&url.pathname==='/'){res.setHeader('Content-Type','text/html;charset=utf-8');const readSource=name=>fs.readFileSync(path.join(root,'src',name),'utf8');return res.end(readSource('index.html').replace('/*__APP_CSS__*/',loadStyles(root)).replace('/*__APP_JS__*/',fs.readFileSync(path.join(root,'node_modules/opencc-js/dist/umd/t2cn.js'),'utf8')+'\n'+readSource('shooting-script-print.js').replace("import OpenCC from 'opencc-js/t2cn';",'').replaceAll('export ','')+'\n'+readSource('factory-policy.js').replaceAll('export ','')+'\n'+readSource('video-cover.js').replaceAll('export ','')+'\n'+readSource('creative-leads.js').replaceAll('export ','')+'\n'+readSource('factory-research.js').replaceAll('export ','')+'\n'+readSource('inspiration-origin.js').replaceAll('export ','')+'\n'+readSource('grok-prompt.js').replaceAll('export ','')+'\n'+readSource('app.js')+'\n'+readSource('sync-ui.js')+'\n'+readSource('drive-ui.js')+'\n'+readSource('signals-ui.js')+'\n'+readSource('social-ui.js')+'\n'+readSource('reach-ui.js')+'\n'+readSource('grok-web-ui.js')+'\n'+readSource('codex-script-ui.js')+'\n'+readSource('publishing-ui.js')+'\n'+readSource('matrix-ui.js')+'\n'+readSource('topic-codex-ui.js')+'\n'+readSource('character-lab-ui.js')+'\n'+readSource('viral-structure-ui.js')));}
  return reply({error:'没有这个操作'},404);
 }catch(e){return reply({error:e.message},400);}});
 server.on('error',e=>{console.error(e.code==='EADDRINUSE'?'工作台已启动：'+origin:e.message);process.exitCode=1;});

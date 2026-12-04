@@ -23,8 +23,9 @@ const intelTitles={
  web:'精选线索',
  domestic:'精选线索',
  discussion:'消费者痛点',
- video:'视频与广告参考',
- ads:'视频与广告参考',
+ video:'爆款视频与广告',
+ ads:'爆款视频与广告',
+ structures:'爆款结构库',
  manual:'我的灵感库',
  saved:'我的灵感库',
  manage:'来源与采集管理',
@@ -54,8 +55,18 @@ function intelChannelMeta(ch){
 }
 function intelLaneMatch(itemOrChannel){
  if(signalLane==='all')return true;
+ if(itemOrChannel&&typeof itemOrChannel==='object'&&typeof findStructureForMedia==='function'){
+  const st=findStructureForMedia(itemOrChannel);
+  if(st?.targetLanes?.includes(signalLane))return true;
+ }
  const ch=typeof itemOrChannel==='string'?itemOrChannel:intelResolveChannel(itemOrChannel);
  return (ch||'factory')===signalLane;
+}
+function intelScopeMatches(item){
+ const f=typeof viralScopeFilter!=='undefined'?viralScopeFilter:'all';
+ if(f==='all')return true;
+ const scope=typeof viralMediaScope==='function'?viralMediaScope(item):'jade';
+ return f==='jade'?scope==='jade':scope!=='jade';
 }
 function intelTasksList(){
  if(typeof tasks==='function')return tasks();
@@ -65,7 +76,7 @@ function intelPromotedTask(sourceId){
  return intelTasksList().find(r=>r.payload?.inspirationSource?.id===sourceId);
 }
 function intelActiveFeedGroup(){
- if(['video','ads'].includes(signalTab))return 'video';
+ if(['video','ads','structures'].includes(signalTab))return 'video';
  if(['saved','manual'].includes(signalTab))return 'saved';
  if(['manage','sources'].includes(signalTab))return 'manage';
  if(signalTab==='discussion')return 'discussion';
@@ -173,12 +184,16 @@ function intelMediaMetricsPills(i){
 function intelMediaCard(i){
  const rawTitle=toSimple(i.title||'未返回标题'),shortTitle=rawTitle.replace(/#[^\s#]+/gu,'').trim()||rawTitle,ad=intelIsAd(i),saved=rows.some(r=>r.id===i.id&&!r.payload?.archived),promoted=intelPromotedTask(i.id);
  const ch=intelResolveChannel(i),cm=intelChannelMeta(ch);
+ const scopeBadge=typeof viralScopeBadgeHtml==='function'?viralScopeBadgeHtml(i):'';
+ const existingStruct=typeof findStructureForMedia==='function'?findStructureForMedia(i):null;
+ const structBtn=existingStruct?`<button type="button" class="quiet button-small" data-structure-detail="${esc(existingStruct.id)}">✓ 查看结构</button>`:(typeof openViralAnalyzeModal==='function'?`<button type="button" class="quiet button-small" data-viral-analyze="${esc(i.id)}">⚡ 拆解结构</button>`:'');
  const metric=k=>{const m=reachMetricObservation(i,k);return m.value===null?'未返回':(m.approximate?'约':'')+m.value.toLocaleString('zh-CN');};
  return `<article class="intel-card intel-item intel-media-item ${ad?'intel-ad':''} ${saved?'is-saved':''} ${promoted?'is-promoted':''}" data-intel-saved="${saved}">
   <div class="intel-card-head">
    <div class="intel-card-badges">
     <span class="badge ${cm.color}">${esc(cm.short)}</span>
-    <span class="intel-topic-tag">${esc(i.platform==='YouTube'?'YouTube Shorts':i.platform||'样本')} · ${ad?'广告资料库':'视频样本'}</span>
+    ${scopeBadge}
+    <span class="intel-topic-tag">${esc(i.platform==='YouTube'?'YouTube Shorts':i.platform==='Douyin'?'抖音':i.platform==='Xiaohongshu'?'小红书':i.platform||'样本')} · ${ad?'广告资料库':'视频样本'}</span>
    </div>
    <div class="intel-card-source"><span>${esc(i.author&&i.author!=='作者未返回'?toSimple(i.author):'作者待核实')}</span></div>
   </div>
@@ -197,6 +212,7 @@ function intelMediaCard(i){
   <footer class="intel-item-footer intel-card-footer">
    <div class="intel-card-primary-actions">
     ${promoted?`<span class="badge green">✓ 已转选题</span><button type="button" class="quiet button-small" data-open="${esc(promoted.id)}">查看脚本 ↗</button>`:`<button type="button" class="button-small" data-media-promote="${esc(i.id)}">＋ 一键转选题</button>`}
+    ${structBtn}
    </div>
    <div class="intel-card-secondary-actions">
     <button class="intel-save ${saved?'is-saved':''}" data-${i._provider}-save="${esc(i.id)}" aria-label="${saved?'已收藏':'收藏'}：${esc(i.title)}" ${saved?'disabled':''}>${saved?'已收藏':'收藏'}</button>
@@ -215,11 +231,14 @@ document.addEventListener('load',e=>{if(e.target?.hasAttribute?.('data-video-cov
 document.addEventListener('error',e=>{if(!e.target?.hasAttribute?.('data-video-cover'))return;const image=e.target;image.parentElement.querySelector('.intel-video-cover-placeholder').textContent='封面暂不可用';image.remove();},true);
 
 function intelVideoRow(i,index){
- const rawTitle=toSimple(i.title||'未返回标题'),title=rawTitle.replace(/#[^\s#]+/gu,'').trim()||rawTitle,saved=rows.some(r=>r.id===i.id&&!r.payload.archived),platform=i.platform==='YouTube'?'YouTube Shorts':i.platform||'平台待核实';
+ const rawTitle=toSimple(i.title||'未返回标题'),title=rawTitle.replace(/#[^\s#]+/gu,'').trim()||rawTitle,saved=rows.some(r=>r.id===i.id&&!r.payload.archived),platform=i.platform==='YouTube'?'YouTube Shorts':i.platform==='Douyin'?'抖音':i.platform==='Xiaohongshu'?'小红书':i.platform||'平台待核实';
  const author=i.author&&!['作者未返回','未返回','未知'].includes(i.author)?toSimple(i.author):'';
  const promoted=intelPromotedTask(i.id),ch=intelResolveChannel(i),cm=intelChannelMeta(ch);
+ const scopeBadge=typeof viralScopeBadgeHtml==='function'?viralScopeBadgeHtml(i):'';
+ const existingStruct=typeof findStructureForMedia==='function'?findStructureForMedia(i):null;
+ const structBtn=existingStruct?'<button type="button" class="quiet button-small" data-structure-detail="'+esc(existingStruct.id)+'">✓ 查看结构</button>':(typeof openViralAnalyzeModal==='function'?'<button type="button" class="quiet button-small" data-viral-analyze="'+esc(i.id)+'">⚡ 拆解结构</button>':'');
  const metric=k=>{const m=reachMetricObservation(i,k);return m.value===null?'未返回':(m.approximate?'约':'')+m.value.toLocaleString('zh-CN');};
- return '<article class="intel-video-row '+(saved?'is-saved':'')+(promoted?' is-promoted':'')+'" data-intel-saved="'+saved+'"><span class="intel-video-number mono" aria-label="列表序号 '+(index+1)+'">'+String(index+1).padStart(2,'0')+'</span>'+intelVideoCover(i)+'<div class="intel-video-copy"><div class="intel-video-source"><span class="badge '+cm.color+'">'+esc(cm.short)+'</span><span>'+esc(platform)+'</span>'+(author?'<span class="intel-video-author">'+esc(author)+'</span>':'')+'</div><div class="intel-video-metrics"><span class="intel-metric-pill mono">播放 '+esc(metric('views'))+'</span><span class="intel-metric-pill mono">点赞 '+esc(metric('likes'))+'</span><span class="intel-metric-pill mono">评论 '+esc(metric('comments'))+'</span></div><details class="intel-video-detail"><summary><h3>'+esc(title)+'</h3><span class="intel-video-detail-toggle">详情 <span aria-hidden="true">⌄</span></span></summary><div class="intel-video-detail-body"><p><strong>原始标题</strong><br>'+esc(rawTitle)+'</p><p>来源：'+esc(i.provider||i._provider||'来源待核实')+'<br>作者：'+esc(i.author||'未返回')+'</p><p>播放 '+metric('views')+' · 点赞 '+metric('likes')+'<br>评论 '+metric('comments')+' · 分享 '+metric('shares')+'</p><p>发布时间：'+esc(i.publishedAt?intelDate(i.publishedAt):'未返回')+'<br>采集时间：'+esc(intelDate(i.collectedAt))+'</p><p>原始指标：'+esc(JSON.stringify(i.rawMetrics||{}))+'</p><p>'+esc(i.angle||'原始样本；画面与实际效果待核实。')+'</p></div></details></div><div class="intel-video-actions">'+(promoted?'<span class="badge green">✓ 已转选题</span><button type="button" class="quiet button-small" data-open="'+esc(promoted.id)+'">查看脚本 ↗</button>':'<button type="button" class="button-small" data-media-promote="'+esc(i.id)+'">＋ 一键转选题</button>')+intelLink(i.url,'查看视频')+'<div class="intel-video-subactions"><button class="intel-save '+(saved?'is-saved':'')+'" data-'+i._provider+'-save="'+esc(i.id)+'" aria-label="'+(saved?'已收藏':'收藏')+'：'+esc(i.title)+'" '+(saved?'disabled':'')+'>'+(saved?'已收藏':'收藏')+'</button><button type="button" class="quiet button-small" data-signal-ignore="'+esc(i.id)+'">忽略</button></div></div></article>';
+ return '<article class="intel-video-row '+(saved?'is-saved':'')+(promoted?' is-promoted':'')+'" data-intel-saved="'+saved+'"><span class="intel-video-number mono" aria-label="列表序号 '+(index+1)+'">'+String(index+1).padStart(2,'0')+'</span>'+intelVideoCover(i)+'<div class="intel-video-copy"><div class="intel-video-source"><span class="badge '+cm.color+'">'+esc(cm.short)+'</span>'+scopeBadge+'<span>'+esc(platform)+'</span>'+(author?'<span class="intel-video-author">'+esc(author)+'</span>':'')+'</div><div class="intel-video-metrics"><span class="intel-metric-pill mono">播放 '+esc(metric('views'))+'</span><span class="intel-metric-pill mono">点赞 '+esc(metric('likes'))+'</span><span class="intel-metric-pill mono">评论 '+esc(metric('comments'))+'</span></div><details class="intel-video-detail"><summary><h3>'+esc(title)+'</h3><span class="intel-video-detail-toggle">详情 <span aria-hidden="true">⌄</span></span></summary><div class="intel-video-detail-body"><p><strong>原始标题</strong><br>'+esc(rawTitle)+'</p><p>来源：'+esc(i.provider||i._provider||'来源待核实')+'<br>作者：'+esc(i.author||'未返回')+'</p><p>播放 '+metric('views')+' · 点赞 '+metric('likes')+'<br>评论 '+metric('comments')+' · 分享 '+metric('shares')+'</p><p>发布时间：'+esc(i.publishedAt?intelDate(i.publishedAt):'未返回')+'<br>采集时间：'+esc(intelDate(i.collectedAt))+'</p><p>原始指标：'+esc(JSON.stringify(i.rawMetrics||{}))+'</p><p>'+esc(i.angle||'原始样本；画面与实际效果待核实。')+'</p></div></details></div><div class="intel-video-actions">'+(promoted?'<span class="badge green">✓ 已转选题</span><button type="button" class="quiet button-small" data-open="'+esc(promoted.id)+'">查看脚本 ↗</button>':'<button type="button" class="button-small" data-media-promote="'+esc(i.id)+'">＋ 一键转选题</button>')+structBtn+intelLink(i.url,'查看视频')+'<div class="intel-video-subactions"><button class="intel-save '+(saved?'is-saved':'')+'" data-'+i._provider+'-save="'+esc(i.id)+'" aria-label="'+(saved?'已收藏':'收藏')+'：'+esc(i.title)+'" '+(saved?'disabled':'')+'>'+(saved?'已收藏':'收藏')+'</button><button type="button" class="quiet button-small" data-signal-ignore="'+esc(i.id)+'">忽略</button></div></div></article>';
 }
 
 function intelSavedCard(i){
@@ -301,36 +320,41 @@ function intelLaneOptions(){
 }
 
 function intelUnifiedFeed(){
- const seenKeys=new Set(),seenUrls=new Set(),entries=[];
+ const seenKeys=new Set(),seenUrls=new Set(),savedList=[],signalList=[],mediaList=[];
  const normTitle=t=>toSimple(String(t||'')).toLowerCase().replace(/[\s\p{P}]/gu,'');
- const pushEntry=(renderKind,item,rawId,rawTitle,rawUrl,ch,dateVal,kind)=>{
+ const take=(bucket,renderKind,item,rawId,rawTitle,rawUrl,ch,dateVal,kind)=>{
   const tk=normTitle(rawTitle),uk=rawUrl?String(rawUrl).split('#')[0]:'';
   if((uk&&seenUrls.has(uk))||(tk&&seenKeys.has(tk)))return;
   if(signalOnlyUnconverted&&intelPromotedTask(rawId))return;
   if(signalCreativeKind!=='all'&&kind!==signalCreativeKind)return;
   if(uk)seenUrls.add(uk);if(tk)seenKeys.add(tk);
-  entries.push({renderKind,item,id:rawId,title:rawTitle,channel:ch,kind:kind||'other',dateVal:dateVal||''});
+  bucket.push({renderKind,item,id:rawId,title:rawTitle,channel:ch,kind:kind||'other',dateVal:dateVal||''});
  };
  for(const r of inspirations().filter(i=>!i.payload?.signalType&&intelMatches(i.payload)&&intelLaneMatch(i))){
-  pushEntry('saved',r,r.id,r.payload?.title,r.payload?.source,intelResolveChannel(r),r.day||'',typeof creativeLeadKind==='function'?creativeLeadKind(r):null);
+  take(savedList,'saved',r,r.id,r.payload?.title,r.payload?.source,intelResolveChannel(r),r.day||'',typeof creativeLeadKind==='function'?creativeLeadKind(r):null);
  }
  for(const s of intelSignals(null)){
-  pushEntry('signal',s,s.id,s.title,s.url,intelResolveChannel(s),s.publishedAt||s.collectedAt||'',typeof creativeLeadKind==='function'?creativeLeadKind(s):null);
+  take(signalList,'signal',s,s.id,s.title,s.url,intelResolveChannel(s),s.publishedAt||s.collectedAt||'',typeof creativeLeadKind==='function'?creativeLeadKind(s):null);
  }
- for(const m of intelMedia().filter(i=>!intelIsAd(i)&&intelLaneMatch(i))){
-  const kind=typeof creativeLeadKind==='function'?creativeLeadKind(m):null;
-  if(!kind)continue;
-  pushEntry('media',m,m.id,m.title,m.url,intelResolveChannel(m),m.publishedAt||m.collectedAt||'',kind);
+ const rawMedia=intelMedia().filter(i=>intelLaneMatch(i)).slice().sort((a,b)=>{
+  const score=m=>(reachMetricObservation(m,'views').value??0)+(reachMetricObservation(m,'likes').value??0)*20+(intelIsAd(m)?500:0);
+  return score(b)-score(a);
+ });
+ for(const m of rawMedia){
+  const kind=(typeof creativeLeadKind==='function'?creativeLeadKind(m):null)||(intelIsAd(m)?'ad':'viral');
+  take(mediaList,'media',m,m.id,m.title,m.url,intelResolveChannel(m),m.publishedAt||m.collectedAt||'',kind);
  }
  if(signalSort==='latest'){
-  entries.sort((a,b)=>String(b.dateVal||'').localeCompare(String(a.dateVal||'')));
- }else{
-  entries.sort((a,b)=>{
-   const rank=e=>(e.renderKind==='saved'?3:e.kind!=='other'?2:1);
-   return rank(b)-rank(a)||String(b.dateVal||'').localeCompare(String(a.dateVal||''));
-  });
+  return [...savedList,...signalList,...mediaList].sort((a,b)=>String(b.dateVal||'').localeCompare(String(a.dateVal||'')));
  }
- return entries;
+ signalList.sort((a,b)=>(b.kind!=='other'?1:0)-(a.kind!=='other'?1:0)||String(b.dateVal||'').localeCompare(String(a.dateVal||'')));
+ const interleaved=[];
+ const maxLen=Math.max(signalList.length,mediaList.length);
+ for(let idx=0;idx<maxLen;idx++){
+  if(idx<mediaList.length)interleaved.push(mediaList[idx]);
+  if(idx<signalList.length)interleaved.push(signalList[idx]);
+ }
+ return [...savedList,...interleaved];
 }
 
 function intelPainItems(){
@@ -480,10 +504,12 @@ function signalsBodyHtml(){
  }
 
  if(grp==='video'){
-  const isAd=signalTab==='ads';
+  const isAd=signalTab==='ads',isStruct=signalTab==='structures';
   const mediaAll=intelMedia().filter(i=>intelLaneMatch(i)&&(!signalOnlyUnconverted||!intelPromotedTask(i.id)));
   const videos=mediaAll.filter(i=>!intelIsAd(i)),ads=mediaAll.filter(intelIsAd);
-  const list=isAd?ads:videos;
+  const structCount=typeof viralStructuresList!=='undefined'?viralStructuresList.length:0;
+  const scopeVal=typeof viralScopeFilter!=='undefined'?viralScopeFilter:'all';
+  const list=(isAd?ads:videos).filter(intelScopeMatches);
   const platforms=[...new Set(list.map(i=>i.platform).filter(Boolean))];
   const filtered=list.filter(i=>socialPlatform==='all'||i.platform===socialPlatform);
   const shown=isAd?filtered:filtered.slice().sort((a,b)=>{
@@ -491,22 +517,33 @@ function signalsBodyHtml(){
    return (reachMetricObservation(b,signalVideoSort).value??-1)-(reachMetricObservation(a,signalVideoSort).value??-1);
   });
   const manualVideos=inspirations().filter(i=>i.payload?.signalType==='video'&&!i.payload?.provider&&intelMatches(i.payload)&&intelLaneMatch(i)&&(!signalOnlyUnconverted||!intelPromotedTask(i.id)));
-  return `<div class="intel-detail-toolbar">
+  const toolbar=`<div class="intel-detail-toolbar">
    <div class="intel-subtabs" role="group" aria-label="样本类型切换">
-    <button type="button" class="intel-pill ${!isAd?'is-active':''}" data-signal-tab="video">短视频样本 <span class="mono">${videos.length}</span></button>
-    <button type="button" class="intel-pill ${isAd?'is-active':''}" data-signal-tab="ads">竞品广告 <span class="mono">${ads.length}</span></button>
+    <button type="button" class="intel-pill ${!isAd&&!isStruct?'is-active':''}" data-signal-tab="video">爆款视频 <span class="mono">${videos.length}</span></button>
+    <button type="button" class="intel-pill ${isAd?'is-active':''}" data-signal-tab="ads">信息流广告 <span class="mono">${ads.length}</span></button>
+    <button type="button" class="intel-pill ${isStruct?'is-active':''}" data-signal-tab="structures">⚡ 爆款结构库 <span class="mono">${structCount}</span></button>
    </div>
    <div class="actions">
-    <label>平台 <select id="social-platform" class="${socialPlatform!=='all'?'intel-filter-active':''}"><option value="all" ${socialPlatform==='all'?'selected':''}>全部平台</option>${platforms.map(p=>`<option ${socialPlatform===p?'selected':''}>${esc(p)}</option>`).join('')}</select></label>
-    ${!isAd?`<label>排序 <select data-video-sort class="${signalVideoSort!=='collectedAt'?'intel-filter-active':''}"><option value="views" ${signalVideoSort==='views'?'selected':''}>播放量从高到低</option><option value="likes" ${signalVideoSort==='likes'?'selected':''}>点赞从高到低</option><option value="collectedAt" ${signalVideoSort==='collectedAt'?'selected':''}>最新采集</option></select></label>`:''}
+    ${!isStruct?`<label>平台 <select id="social-platform" class="${socialPlatform!=='all'?'intel-filter-active':''}"><option value="all" ${socialPlatform==='all'?'selected':''}>全部平台</option>${platforms.map(p=>`<option ${socialPlatform===p?'selected':''}>${esc(p)}</option>`).join('')}</select></label>`:''}
+    ${!isAd&&!isStruct?`<label>排序 <select data-video-sort class="${signalVideoSort!=='collectedAt'?'intel-filter-active':''}"><option value="views" ${signalVideoSort==='views'?'selected':''}>播放量从高到低</option><option value="likes" ${signalVideoSort==='likes'?'selected':''}>点赞从高到低</option><option value="collectedAt" ${signalVideoSort==='collectedAt'?'selected':''}>最新采集</option></select></label>`:''}
     ${undoBanner}
-    <button type="button" data-video-signal>＋ 登记视频</button>
-    <button type="button" class="quiet" data-signal-tab="manage">采集管理 ↗</button>
+    ${typeof openViralImportModal==='function'?'<button type="button" class="button-small" data-viral-import>＋ 导入爆款链接</button>':''}
+    <button type="button" class="quiet button-small" data-video-signal>登记视频</button>
+    <button type="button" class="quiet button-small" data-signal-tab="manage">采集管理 ↗</button>
    </div>
-  </div>
-  <div class="${isAd?'intel-card-grid intel-full-list':'intel-video-list'}">${(isAd?shown.map(intelMediaCard):shown.map(intelVideoRow)).join('')||intelEmpty(reachError||socialError||'没有符合条件的样本，请调整筛选条件或检查采集管理。')}</div>
+  </div>`;
+  if(isStruct){
+   return `${toolbar}${typeof viralStructuresLibraryHtml==='function'?viralStructuresLibraryHtml():'<div class="intel-empty">爆款结构库正在加载…</div>'}`;
+  }
+  const scopeBar=`<div class="intel-summary-strip"><div class="intel-subtabs" role="group" aria-label="行业范围筛选">
+   <button type="button" class="intel-pill ${scopeVal==='all'?'is-active':''}" data-viral-scope="all">全部范围</button>
+   <button type="button" class="intel-pill ${scopeVal==='cross'?'is-active':''}" data-viral-scope="cross">跨品类爆款 & 广告</button>
+   <button type="button" class="intel-pill ${scopeVal==='jade'?'is-active':''}" data-viral-scope="jade">仅翡翠垂类</button>
+  </div></div>`;
+  return `${toolbar}${scopeBar}
+  <div class="${isAd?'intel-card-grid intel-full-list':'intel-video-list'}">${(isAd?shown.map(intelMediaCard):shown.map(intelVideoRow)).join('')||intelEmpty(reachError||socialError||'没有符合条件的样本，点击右上角「＋ 导入爆款链接」或前往「采集管理」更新。')}</div>
   ${!isAd&&manualVideos.length?`<h2 class="intel-subheading">手动登记的视频线索</h2><div class="intel-card-grid intel-full-list">${manualVideos.map(intelSavedCard).join('')}</div>`:''}
-  <p class="intel-compliance-foot">${isAd?'广告样本仅供参考结构与脚本钩子，不以投放状态判断转化效果，切勿照搬承诺文案。':'指标仅展示平台实际返回的数值（缺失显示“未返回”），点击「＋ 一键转选题」即可直接进入策划。'}</p>`;
+  <p class="intel-compliance-foot">${isAd?'广告样本仅拆解钩子、痛点与咨询结构（借结构不借事实），切勿照搬原商品承诺。':'指标仅展示平台实际返回的数值（缺失显示“未返回”），点击「⚡ 拆解结构」可用本机 Codex 沉淀复用骨架。'}</p>`;
  }
 
  if(grp==='saved'){
@@ -555,6 +592,7 @@ function signalsPage(){
  if(!signalAttempted)queueMicrotask(()=>loadSignals());
  if(!reachLoaded){reachLoaded=true;queueMicrotask(loadReach);}
  if(!socialLoaded){socialLoaded=true;queueMicrotask(loadSocial);}
+ if(typeof viralStructuresLoaded!=='undefined'&&!viralStructuresLoaded&&typeof loadViralStructures==='function')queueMicrotask(()=>loadViralStructures());
  const grp=intelActiveFeedGroup();
  const head=`<div class="page-title intel-page-title"><div><h1>${intelTitles[signalTab]||'翡翠情报'}</h1><p>先按产线筛选高价值线索，核实后一步送入选题池。</p></div><div class="actions"><button class="quiet" data-signals-config>检索设置</button><button data-signals-refresh ${signalLoading?'disabled':''}>${signalLoading?'正在更新…':'刷新信息'}</button><button class="primary" data-action="quick">＋ 记灵感</button></div></div>`;
  return `<section class="page intelligence-page"><div data-slot="signals-tabs">${intelTabBarHtml()}</div>${head}${grp!=='manage'?intelFilters():''}<div data-slot="signals-body">${signalsBodyHtml()}</div></section>`;

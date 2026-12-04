@@ -25,8 +25,14 @@ export function readAdsDocument(limit=10){
  }
  return {status:rows.length?'ok':'no_rows',rows};
 }
-export function normalizeFacebookAd(r,query,now=Date.now()){
+export function normalizeFacebookAd(r,query,now=Date.now(),options={}){
  const id=String(r.adId||'');if(!/^\d{5,30}$/.test(id))return null;
- const text=String(r.text||'').slice(0,2000);if(!/翡翠|jadeite/i.test(text+' '+String(r.author||'')))return null;
- return {id:'fb-ad-'+id,platform:'Facebook',title:text,author:String(r.author||'广告主未返回').slice(0,150),url:'https://www.facebook.com/ads/library/?id='+id,searchUrl:facebookAdsUrl(query),adId:id,adStatus:typeof r.status==='string'?r.status:null,startedAt:typeof r.startedAt==='string'?r.startedAt:null,cta:typeof r.cta==='string'?r.cta:null,format:r.format==='视频'?'视频':'类型未确认',publishedAt:null,collectedAt:new Date(now).toISOString(),metrics:{views:null,likes:null,comments:null,shares:null},rawMetrics:{},contentType:'ad',query,provider:'Facebook广告资料库 / Agent-Reach',region:'ALL全部地区；台湾相关性待核验',angle:'广告参考：拆解开头、产品展示与咨询引导；广告主的货源、价格和售后承诺不可照搬。投放中不代表广告效果好。'};
+ const text=String(r.text||'').slice(0,2000),author=String(r.author||'').trim();
+ const allowCross=!!options.crossCategory;
+ const isJade=/翡翠|jadeite|feicui|缅甸玉|緬甸玉|玉[镯鐲石雕]/i.test(text+' '+author);
+ if(!allowCross&&!/翡翠|jadeite/i.test(text+' '+author))return null;
+ if(allowCross&&text.trim().length<4)return null;
+ const scope=isJade?'jade':'cross_ad';
+ const angle=isJade?'广告参考：拆解开头、产品展示与咨询引导；广告主的货源、价格和售后承诺不可照搬。投放中不代表广告效果好。':'跨品类广告参考：只借鉴前3秒钩子、痛点推进与咨询转化结构；禁止照搬原广告的商品事实、价格或承诺。';
+ return {id:'fb-ad-'+id,platform:'Facebook',title:text,author:(author||'广告主未返回').slice(0,150),url:'https://www.facebook.com/ads/library/?id='+id,searchUrl:facebookAdsUrl(query),adId:id,adStatus:typeof r.status==='string'?r.status:null,startedAt:typeof r.startedAt==='string'?r.startedAt:null,cta:typeof r.cta==='string'?r.cta:null,format:r.format==='视频'?'视频':'类型未确认',publishedAt:null,collectedAt:new Date(now).toISOString(),metrics:{views:null,likes:null,comments:null,shares:null},rawMetrics:{},contentType:'ad',scope,query,provider:'Facebook广告资料库 / Agent-Reach',region:'ALL全部地区；台湾相关性待核验',angle};
 }
