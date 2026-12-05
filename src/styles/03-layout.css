@@ -23,7 +23,7 @@
   place-items: center;
   border-radius: var(--radius-panel);
   background: var(--jade-dark);
-  color: #fff;
+  color: var(--on-solid);
   font-size: 17px;
   font-weight: 700;
   flex-shrink: 0;
@@ -44,8 +44,8 @@
 }
 
 .brand-subtitle {
-  font-size: 10px;
-  letter-spacing: 0.16em;
+  font-size: 12px;
+  letter-spacing: 0.1em;
   color: var(--mute);
   margin-top: 2px;
 }
@@ -92,6 +92,7 @@
   min-height: calc(100vh - 90px);
   max-height: calc(100dvh - 90px);
   overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   align-self: start;
@@ -110,7 +111,7 @@
 }
 
 .sidebar-title .eyebrow {
-  font-size: 10px;
+  font-size: 12px;
   margin-bottom: 0;
   grid-column: 1;
 }
@@ -193,7 +194,7 @@
 
 .studio-nav-label {
   padding: 14px 10px 4px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--mute);
   letter-spacing: 0.08em;
@@ -220,9 +221,11 @@
   font-weight: 500;
 }
 
-.nav button:hover {
-  background: var(--surface-hover);
-  color: var(--ink);
+@media (hover: hover) and (pointer: fine) {
+  .nav button:hover {
+    background: var(--surface-hover);
+    color: var(--ink);
+  }
 }
 
 .nav button.active,
@@ -244,7 +247,7 @@
 
 .nav .count {
   margin-left: auto;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   padding: 1px 7px;
   background: var(--line-soft);
@@ -276,7 +279,7 @@
   height: 32px;
   border-radius: var(--radius-control);
   background: var(--jade-dark);
-  color: #fff;
+  color: var(--on-solid);
   display: grid;
   place-items: center;
   font-size: 14px;
@@ -388,8 +391,10 @@
   white-space: nowrap;
 }
 
-.workbench-quick:hover {
-  background: #d7eae3;
+@media (hover: hover) and (pointer: fine) {
+  .workbench-quick:hover {
+    background: var(--jade-soft-hover);
+  }
 }
 
 .workbench-menu {
@@ -416,9 +421,14 @@
   display: none;
 }
 
-.workbench-menu > summary:hover,
 .workbench-menu[open] > summary {
   background: var(--surface-hover);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .workbench-menu > summary:hover {
+    background: var(--surface-hover);
+  }
 }
 
 .workbench-menu-panel {
@@ -436,7 +446,7 @@
 
 .workbench-menu-title {
   padding: 6px 8px 8px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--mute);
 }
@@ -465,10 +475,12 @@
   color: var(--ink2);
 }
 
-.workbench-menu-panel > button:hover,
-#workbench-menu #sync-controls .backup-control:hover {
-  background: var(--surface-hover);
-  color: var(--ink);
+@media (hover: hover) and (pointer: fine) {
+  .workbench-menu-panel > button:hover,
+  #workbench-menu #sync-controls .backup-control:hover {
+    background: var(--surface-hover);
+    color: var(--ink);
+  }
 }
 
 #sync-controls {
@@ -588,7 +600,7 @@
 
 .tabbar .on {
   background: var(--jade);
-  color: #fff;
+  color: var(--on-solid);
   border-color: var(--jade);
 }
 

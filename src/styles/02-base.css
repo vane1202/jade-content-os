@@ -12,6 +12,7 @@ body {
 
 html {
   scroll-padding-block-start: 68px;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .skip-link {
@@ -22,7 +23,7 @@ html {
   padding: 8px 14px;
   border-radius: var(--radius-control);
   background: var(--jade-dark);
-  color: #fff;
+  color: var(--on-solid);
   font-size: 13px;
   font-weight: 600;
   text-decoration: none;
@@ -90,6 +91,13 @@ a {
   color: var(--jade);
 }
 
+button,
+a,
+summary,
+[role="tab"] {
+  touch-action: manipulation;
+}
+
 :is(button, a, input, select, textarea, summary):focus-visible {
   outline: 2px solid var(--jade);
   outline-offset: 2px;
@@ -136,8 +144,8 @@ a {
 }
 
 .eyebrow {
-  font-size: 11px;
-  letter-spacing: 0.14em;
+  font-size: 12px;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--mute);
   font-weight: 600;
@@ -191,6 +199,8 @@ a {
   border-radius: var(--radius-pill);
 }
 
-::-webkit-scrollbar-thumb:hover {
-  background: var(--mute);
+@media (hover: hover) and (pointer: fine) {
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--mute);
+  }
 }

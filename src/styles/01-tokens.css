@@ -21,12 +21,23 @@
   --line: #DCE3E0;
   --line-control: #7E8F89;
   --line-soft: #E9EEEC;
+  --line-hover: #C8D3CE;
 
   /* Supporting semantic tones */
+  --on-solid: #FFFFFF;
   --blue: #2F5D7C;
   --blue-soft: #EAF2F8;
   --surface-subtle: #F7F9F8;
   --surface-hover: #EEF3F1;
+  --jade-soft-hover: #D7EAE3;
+  --jade-dark-hover: #143C35;
+  --jade-line: #B8CBC3;
+  --jade-tint: #F8FBFA;
+  --gold-soft-hover: #F5E9D2;
+  --story-accent: #9E5865;
+  --paper-warm: #F6F2E8;
+  --paper-line: #D9D1BF;
+  --paper-line-soft: #DFD8C8;
 
   /* Compatibility aliases for existing tokens */
   --green: var(--jade);
