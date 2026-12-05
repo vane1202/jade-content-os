@@ -175,7 +175,7 @@ function characterLabCardItemHtml(c) {
     </div>
     <div class="char-grid-body">
       <div class="char-grid-head">
-        <h3>${charEsc(c.name || '未命名角色')}</h3>
+        <h3><button type="button" class="char-card-open-btn" data-char-open="${charEsc(c.id)}">${charEsc(c.name || '未命名角色')}</button></h3>
         <span class="badge gray">${charEsc(charTemplateLabels[c.template] || '翡翠出镜版')}</span>
       </div>
       <p class="char-grid-meta">${charEsc(meta)}</p>
@@ -353,7 +353,7 @@ function characterLabStageHtml(c, activeCard, cardUrl, job) {
     return `<div class="char-sheet-generating" role="status"><div class="char-spinner" aria-hidden="true"></div><strong>正在生成 16:9 角色设定总卡…</strong><p class="mono">引擎：${job.engine === 'dreamina' ? '即梦 CLI' : '本地 Codex（image_generation）'} · 模板：${charEsc(charTemplateLabels[job.template] || '翡翠出镜版')} · 已等待 ${sec} 秒</p><p class="caption">已有参考图与历史版本已保留，可继续编辑或切换页面。</p></div>`;
   }
   if (cardUrl) {
-    return `<div class="char-sheet-image-wrap"><img src="${charEsc(cardUrl)}" alt="${charEsc(c.name)} 角色设定卡" data-char-zoom="${charEsc(cardUrl)}" title="点击放大查看"></div>`;
+    return `<div class="char-sheet-image-wrap"><button type="button" class="char-zoom-trigger" data-char-zoom="${charEsc(cardUrl)}" aria-label="放大查看 ${charEsc(c.name)} 角色设定卡" title="点击放大查看"><img src="${charEsc(cardUrl)}" alt="${charEsc(c.name)} 角色设定卡"></button></div>`;
   }
   const isJade = c.template !== 'general';
   return `<div class="char-blueprint-preview">
@@ -529,7 +529,10 @@ document.addEventListener('click', async e => {
     }
     if (b.dataset.charDelete) {
       const targetId = b.dataset.charDelete;
-      if (!confirm('确认删除这个角色及其上传的参考图、角色卡历史？已同步到素材库的文字记录不会强制删除。')) return;
+      const ok = typeof confirmDialog === 'function'
+        ? await confirmDialog({ title: '删除角色设定？', body: '将删除这个角色及其上传的参考图、角色卡历史；已同步到素材库的文字记录不会强制删除。', confirmLabel: '删除角色' })
+        : (typeof confirm === 'function' ? confirm('确认删除这个角色及其上传的参考图、角色卡历史？已同步到素材库的文字记录不会强制删除。') : true);
+      if (!ok) return;
       await fetch('/api/characters/' + encodeURIComponent(targetId), { method: 'DELETE' });
       characterLabList = characterLabList.filter(x => x.id !== targetId);
       if (characterLabSelectedId === targetId) characterLabSelectedId = '';

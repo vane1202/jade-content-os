@@ -8,15 +8,18 @@
   --jade-soft: #E6F2EE;
   --jade-dark: #0E2C27;
   --gold: #A8742A;
+  --gold-ink: #805518;
   --gold-soft: #FBF4E7;
   --gold-line: #E6D2AE;
   --danger: #B83B3B;
+  --danger-dark: #8A2424;
   --danger-soft: #FDECEC;
   --danger-line: #F2C9C9;
   --ink: #111917;
   --ink2: #2C3834;
   --mute: #5A6B65;
   --line: #DCE3E0;
+  --line-control: #7E8F89;
   --line-soft: #E9EEEC;
 
   /* Supporting semantic tones */
@@ -49,5 +52,6 @@
   /* Elevation */
   --shadow-sm: 0 1px 2px rgba(14, 44, 39, 0.05);
   --shadow-md: 0 8px 24px rgba(14, 44, 39, 0.08);
+  --shadow-lg: 0 16px 44px rgba(14, 44, 39, 0.16);
   --shadow-modal: 0 20px 60px rgba(14, 44, 39, 0.22);
 }

@@ -93,7 +93,7 @@ function viralStructureCardHtml(s){
    </div>
    <div class="viral-structure-meta-actions">
     <button type="button" class="quiet button-small" data-structure-detail="${esc(s.id)}">详情/编辑</button>
-    <button type="button" class="quiet button-small" data-structure-delete="${esc(s.id)}">删除</button>
+    <button type="button" class="danger button-small" data-structure-delete="${esc(s.id)}">删除</button>
    </div>
   </footer>
  </article>`;
@@ -172,17 +172,17 @@ function openStructureDetailModal(s,isNew=false){
  modal(`<form id="viral-structure-edit-form" data-id="${esc(s?.id||'')}">
   <h2>${isNew?'新建爆款结构模板':'爆款结构详情与编辑'}</h2>
   <div class="modal-grid">
-   <div class="field"><label>结构名称 *</label><input name="name" required maxlength="120" value="${esc(s?.name||'')}" placeholder="例如：高客单避坑反常识 30 秒口播"></div>
-   <div class="field"><label>结构原型</label><select name="archetype">${VIRAL_ARCHETYPES_UI.map(a=>`<option ${s?.archetype===a?'selected':''}>${esc(a)}</option>`).join('')}</select></div>
-   <div class="field span-two"><label>适用产线</label><div class="actions"><label class="check"><input type="checkbox" name="targetLanes" value="factory" ${!s||s.targetLanes?.includes('factory')?'checked':''}>真实拍摄（factory）</label><label class="check"><input type="checkbox" name="targetLanes" value="calm" ${!s||s.targetLanes?.includes('calm')?'checked':''}>翡翠故事（calm）</label></div></div>
-   <div class="field span-two"><label>前 3 秒钩子公式 *</label><textarea name="hookFormula" rows="2" required>${esc(s?.hookFormula||'')}</textarea></div>
-   <div class="field span-two"><label>节奏时间轴分段（每行一段：段名 | 时长 | 留存目的 | 拍法技巧）*</label><textarea name="beatsText" rows="4" required placeholder="钩子 | 0-3s | 打破误区留人 | 近景+反问">${esc(beatsText)}</textarea></div>
-   <div class="field span-two"><label>可复用骨架总述 *</label><textarea name="reusableSkeleton" rows="2" required>${esc(s?.reusableSkeleton||'')}</textarea></div>
-   <div class="field"><label>结尾 / CTA 模式</label><textarea name="ctaPattern" rows="2">${esc(s?.ctaPattern||'')}</textarea></div>
-   <div class="field"><label>留存 / 转化原因</label><textarea name="whyItWorks" rows="2">${esc(s?.whyItWorks||'')}</textarea></div>
-   <div class="field"><label>真实拍摄适配建议</label><textarea name="factoryAdaptation" rows="3">${esc(s?.factoryAdaptation||'')}</textarea></div>
-   <div class="field"><label>翡翠故事适配建议</label><textarea name="calmAdaptation" rows="3">${esc(s?.calmAdaptation||'')}</textarea></div>
-   <div class="field span-two"><label>借结构不借事实合规边界</label><textarea name="complianceBoundary" rows="2">${esc(s?.complianceBoundary||'只借鉴钩子公式与叙事节奏，禁止照搬原素材的商品事实、价格或售后承诺。')}</textarea></div>
+   <div class="field"><label for="vse-name">结构名称 *</label><input id="vse-name" name="name" required maxlength="120" value="${esc(s?.name||'')}" placeholder="例如：高客单避坑反常识 30 秒口播"></div>
+   <div class="field"><label for="vse-archetype">结构原型</label><select id="vse-archetype" name="archetype">${VIRAL_ARCHETYPES_UI.map(a=>`<option ${s?.archetype===a?'selected':''}>${esc(a)}</option>`).join('')}</select></div>
+   <fieldset class="field field-group span-two"><legend class="field-label">适用产线</legend><div class="actions"><label class="check"><input type="checkbox" name="targetLanes" value="factory" ${!s||s.targetLanes?.includes('factory')?'checked':''}>真实拍摄（factory）</label><label class="check"><input type="checkbox" name="targetLanes" value="calm" ${!s||s.targetLanes?.includes('calm')?'checked':''}>翡翠故事（calm）</label></div></fieldset>
+   <div class="field span-two"><label for="vse-hook">前 3 秒钩子公式 *</label><textarea id="vse-hook" name="hookFormula" rows="2" required>${esc(s?.hookFormula||'')}</textarea></div>
+   <div class="field span-two"><label for="vse-beats">节奏时间轴分段（每行一段：段名 | 时长 | 留存目的 | 拍法技巧）*</label><textarea id="vse-beats" name="beatsText" rows="4" required placeholder="钩子 | 0-3s | 打破误区留人 | 近景+反问">${esc(beatsText)}</textarea></div>
+   <div class="field span-two"><label for="vse-skeleton">可复用骨架总述 *</label><textarea id="vse-skeleton" name="reusableSkeleton" rows="2" required>${esc(s?.reusableSkeleton||'')}</textarea></div>
+   <div class="field"><label for="vse-cta">结尾 / CTA 模式</label><textarea id="vse-cta" name="ctaPattern" rows="2">${esc(s?.ctaPattern||'')}</textarea></div>
+   <div class="field"><label for="vse-why">留存 / 转化原因</label><textarea id="vse-why" name="whyItWorks" rows="2">${esc(s?.whyItWorks||'')}</textarea></div>
+   <div class="field"><label for="vse-factory">真实拍摄适配建议</label><textarea id="vse-factory" name="factoryAdaptation" rows="3">${esc(s?.factoryAdaptation||'')}</textarea></div>
+   <div class="field"><label for="vse-calm">翡翠故事适配建议</label><textarea id="vse-calm" name="calmAdaptation" rows="3">${esc(s?.calmAdaptation||'')}</textarea></div>
+   <div class="field span-two"><label for="vse-boundary">借结构不借事实合规边界</label><textarea id="vse-boundary" name="complianceBoundary" rows="2">${esc(s?.complianceBoundary||'只借鉴钩子公式与叙事节奏，禁止照搬原素材的商品事实、价格或售后承诺。')}</textarea></div>
   </div>
   <div class="modal-footer">
    <button type="button" data-action="close-modal">取消</button>
@@ -294,7 +294,10 @@ document.addEventListener('click',async e=>{
    return;
   }
   if(b.dataset.structureDelete){
-   if(!confirm('确定删除这条爆款结构？已关联此结构的选题会保留原备注。'))return;
+   const ok=typeof confirmDialog==='function'
+    ?await confirmDialog({title:'删除爆款结构？',body:'删除后无法撤销；已关联此结构的选题仍会保留原有结构备注。',confirmLabel:'删除结构'})
+    :(typeof confirm==='function'?confirm('确定删除这条爆款结构？已关联此结构的选题会保留原备注。'):true);
+   if(!ok)return;
    await api('viral-structures/'+encodeURIComponent(b.dataset.structureDelete),'DELETE');
    viralStructuresList=viralStructuresList.filter(x=>x.id!==b.dataset.structureDelete);
    refreshViralConsumers();

@@ -322,13 +322,15 @@
   max-width: 400px;
   min-width: 120px;
   padding: 6px 12px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-control);
   border-radius: var(--radius-control);
   background: var(--sidebar);
 }
 
 .search:focus-within {
   border-color: var(--jade);
+  outline: 2px solid var(--jade);
+  outline-offset: 1px;
   background: var(--surface);
 }
 
@@ -345,6 +347,10 @@
   background: transparent;
   font-size: 13px;
   color: var(--ink);
+}
+
+.search input:focus-visible {
+  outline: 0;
 }
 
 .topbar > .actions {
@@ -716,8 +722,14 @@
     transform: translateX(-106%);
     visibility: hidden;
     pointer-events: none;
-    transition: transform 0.2s ease, visibility 0.2s ease;
     overflow-y: auto;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .sidebar,
+    .workbench-shell.is-collapsed .sidebar {
+      transition: transform 0.2s ease, visibility 0.2s ease;
+    }
   }
 
   .workbench-shell.is-mobile-nav-open .sidebar {

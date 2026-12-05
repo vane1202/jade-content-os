@@ -30,7 +30,6 @@
   background: var(--surface);
   overflow: hidden;
   cursor: pointer;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
   display: flex;
   flex-direction: column;
 }
@@ -38,6 +37,43 @@
 .char-grid-card:hover {
   border-color: var(--jade);
   box-shadow: var(--shadow-sm);
+}
+
+.char-grid-card:focus-within {
+  border-color: var(--jade);
+  box-shadow: 0 0 0 2px var(--jade);
+}
+
+.char-card-open-btn {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  border-radius: var(--radius-control);
+}
+
+.char-card-open-btn:hover {
+  background: transparent;
+  border-color: transparent;
+  color: var(--jade);
+}
+
+.char-zoom-trigger {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  border-radius: var(--radius-control);
+}
+
+.char-zoom-trigger:hover {
+  background: transparent;
+  border-color: transparent;
 }
 
 .char-grid-thumb {
@@ -193,7 +229,7 @@
 }
 
 .char-inline-select select {
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-control);
   border-radius: var(--radius-control);
   background: var(--surface);
   color: var(--ink);
@@ -340,7 +376,7 @@
 
 .char-sheet-actions select,
 .char-sheet-actions .button-link {
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-control);
   border-radius: var(--radius-control);
   background: var(--surface);
   color: var(--ink);
@@ -393,7 +429,16 @@
   border-radius: 50%;
   border: 3px solid var(--jade-soft);
   border-top-color: var(--jade);
-  animation: charSpin 0.9s linear infinite;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .char-grid-card {
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  }
+
+  .char-spinner {
+    animation: charSpin 0.9s linear infinite;
+  }
 }
 
 @keyframes charSpin {

@@ -419,17 +419,17 @@ function intelTabBarHtml(){
  const mediaCount=intelMedia().filter(i=>intelLaneMatch(i)&&(!signalOnlyUnconverted||!intelPromotedTask(i.id))).length;
  const savedCount=inspirations().filter(i=>intelMatches(i.payload)&&intelLaneMatch(i)&&(!signalOnlyUnconverted||!intelPromotedTask(i.id))).length;
  const health=intelHealthSummary();
- const tab=(id,label,count,active)=>`<button type="button" role="tab" aria-selected="${active}" class="intel-tab ${active?'is-active':''}" data-signal-tab="${id}"><span>${label}</span>${count!==null?`<span class="intel-tab-count mono">${count}</span>`:''}</button>`;
- return `<nav class="intel-tabs" role="tablist" aria-label="翡翠情报分类导航">
+ const tab=(id,label,count,active)=>`<button type="button" id="intel-tab-${id}" role="tab" aria-selected="${active}" aria-controls="intel-tabpanel" tabindex="${active?'0':'-1'}" class="intel-tab ${active?'is-active':''}" data-signal-tab="${id}"><span>${label}</span>${count!==null?`<span class="intel-tab-count mono">${count}</span>`:''}</button>`;
+ return `<div class="intel-tabs" role="tablist" aria-label="翡翠情报分类导航">
   ${tab('overview','精选线索',overviewCount,grp==='overview')}
   ${tab('discussion','消费者痛点',painCount,grp==='discussion')}
   ${tab('video','视频与广告',mediaCount,grp==='video')}
   ${tab('saved','我的灵感库',savedCount,grp==='saved')}
-  <button type="button" role="tab" aria-selected="${grp==='manage'}" class="intel-tab intel-tab-manage ${grp==='manage'?'is-active':''}" data-signal-tab="manage">
+  <button type="button" id="intel-tab-manage" role="tab" aria-selected="${grp==='manage'}" aria-controls="intel-tabpanel" tabindex="${grp==='manage'?'0':'-1'}" class="intel-tab intel-tab-manage ${grp==='manage'?'is-active':''}" data-signal-tab="manage">
    <span class="intel-health-dot is-${health.tone}" aria-hidden="true"></span>
    <span>来源与采集</span>
   </button>
- </nav>`;
+ </div>`;
 }
 
 function intelFilters(){
@@ -542,7 +542,7 @@ function signalsBodyHtml(){
   });
   const staleAds=isAd?shown.filter(i=>intelIsStaleAd(i)):[];
   const fbSource=(typeof reachFeed!=='undefined'&&reachFeed?.facebookSourceUrl)||'https://www.facebook.com/ads/library/';
-  const staleBanner=staleAds.length?`<div class="intel-ad-stale-banner" role="status"><div><strong>当前有 ${staleAds.length} 条为 14 天前采集的旧广告快照</strong><p class="caption">Meta 广告库对已停投的非欧盟商业广告会自动下架，点原链接会提示「广告不在广告库中」；本地保存的广告文案仍可用「⚡ 拆解结构」，或点每条卡片的「搜该广告主」看其最新在投广告。</p></div><div class="actions">${typeof reachFeed!=='undefined'&&reachFeed?.local?`<button type="button" class="button-small" data-reach-prune-stale>清理这 ${staleAds.length} 条过期快照</button>`:''}<a class="quiet button-small" href="${esc(fbSource)}" target="_blank" rel="noopener noreferrer">打开 FB 实时广告库 ↗</a><button type="button" class="quiet button-small" data-signal-tab="manage">去重新采集最新广告 →</button></div></div>`:'';
+  const staleBanner=staleAds.length?`<div class="intel-ad-stale-banner" role="status"><div><strong>当前有 ${staleAds.length} 条为 14 天前采集的旧广告快照</strong><p class="caption">Meta 广告库对已停投的非欧盟商业广告会自动下架，点原链接会提示「广告不在广告库中」；本地保存的广告文案仍可用「⚡ 拆解结构」，或点每条卡片的「搜该广告主」看其最新在投广告。</p></div><div class="actions">${typeof reachFeed!=='undefined'&&reachFeed?.local?`<button type="button" class="danger button-small" data-reach-prune-stale>清理这 ${staleAds.length} 条过期快照</button>`:''}<a class="quiet button-small" href="${esc(fbSource)}" target="_blank" rel="noopener noreferrer">打开 FB 实时广告库 ↗</a><button type="button" class="quiet button-small" data-signal-tab="manage">去重新采集最新广告 →</button></div></div>`:'';
   const manualVideos=inspirations().filter(i=>i.payload?.signalType==='video'&&!i.payload?.provider&&intelMatches(i.payload)&&intelLaneMatch(i)&&(!signalOnlyUnconverted||!intelPromotedTask(i.id)));
   const toolbar=`<div class="intel-detail-toolbar">
    <div class="intel-subtabs" role="group" aria-label="样本类型切换">
@@ -622,12 +622,14 @@ function signalsPage(){
  if(typeof viralStructuresLoaded!=='undefined'&&!viralStructuresLoaded&&typeof loadViralStructures==='function')queueMicrotask(()=>loadViralStructures());
  const grp=intelActiveFeedGroup();
  const head=`<div class="page-title intel-page-title"><div><h1>${intelTitles[signalTab]||'翡翠情报'}</h1><p>先按产线筛选高价值线索，核实后一步送入选题池。</p></div><div class="actions"><button class="quiet" data-signals-config>检索设置</button><button data-signals-refresh ${signalLoading?'disabled':''}>${signalLoading?'正在更新…':'刷新信息'}</button><button class="primary" data-action="quick">＋ 记灵感</button></div></div>`;
- return `<section class="page intelligence-page"><div data-slot="signals-tabs">${intelTabBarHtml()}</div>${head}${grp!=='manage'?intelFilters():''}<div data-slot="signals-body">${signalsBodyHtml()}</div></section>`;
+ return `<section class="page intelligence-page"><div data-slot="signals-tabs">${intelTabBarHtml()}</div>${head}${grp!=='manage'?intelFilters():''}<div data-slot="signals-body" id="intel-tabpanel" role="tabpanel" aria-labelledby="intel-tab-${grp}">${signalsBodyHtml()}</div></section>`;
 }
 
 function intelSyncSignalsView(){
  if(typeof patchSlot==='function'){
   patchSlot('[data-slot="signals-tabs"]',intelTabBarHtml());
+  const panel=typeof document!=='undefined'?document.getElementById?.('intel-tabpanel'):null;
+  if(panel)panel.setAttribute?.('aria-labelledby','intel-tab-'+intelActiveFeedGroup());
   if(patchSlot('[data-slot="signals-body"]',signalsBodyHtml())){
    if(typeof syncNavState==='function')syncNavState();
    return true;
@@ -636,6 +638,46 @@ function intelSyncSignalsView(){
  if(typeof render==='function')render();
  return false;
 }
+
+function intelSwitchTab(next,focusTab=false){
+ if(next==='sources'){signalTab='manage';signalManageSub='sources';}
+ else{signalTab=next;if(next==='manage'&&focusTab)signalManageSub='collector';}
+ if(['ads','video','manage'].includes(signalTab))socialPlatform='all';
+ const grp=intelActiveFeedGroup();
+ const tabsWrap=typeof document!=='undefined'?document.querySelector?.('[data-slot="signals-tabs"]'):null;
+ const bodyEl=typeof document!=='undefined'?document.querySelector?.('[data-slot="signals-body"]'):null;
+ const pageEl=typeof document!=='undefined'?document.querySelector?.('.intelligence-page'):null;
+ if(tabsWrap&&bodyEl&&pageEl){
+  for(const el of (tabsWrap.querySelectorAll?.('[role="tab"]')||[])){
+   const active=el.dataset?.signalTab===grp;
+   el.classList?.toggle('is-active',active);
+   el.setAttribute?.('aria-selected',String(active));
+   el.setAttribute?.('tabindex',active?'0':'-1');
+  }
+  const h1=pageEl.querySelector?.('.intel-page-title h1');
+  if(h1)h1.textContent=intelTitles[signalTab]||'翡翠情报';
+  const existingFilter=pageEl.querySelector?.('.intel-filterbar');
+  if(grp==='manage'&&existingFilter)existingFilter.remove?.();
+  else if(grp!=='manage'&&existingFilter)existingFilter.outerHTML=intelFilters();
+  else if(grp!=='manage'&&!existingFilter)bodyEl.insertAdjacentHTML?.('beforebegin',intelFilters());
+  bodyEl.setAttribute?.('aria-labelledby','intel-tab-'+grp);
+  bodyEl.innerHTML=signalsBodyHtml();
+  if(typeof syncNavState==='function')syncNavState();
+ }else if(typeof render==='function'){
+  render();
+ }
+ if(focusTab&&typeof document!=='undefined')document.getElementById?.('intel-tab-'+grp)?.focus?.();
+}
+
+document.addEventListener('keydown',e=>{
+ const tab=e.target?.closest?.('.intel-tabs [role="tab"]');if(!tab)return;
+ if(!['ArrowRight','ArrowLeft','Home','End'].includes(e.key))return;
+ const tabs=['overview','discussion','video','saved','manage'];
+ const idx=tabs.indexOf(tab.dataset?.signalTab);if(idx<0)return;
+ e.preventDefault?.();
+ const nextIdx=e.key==='Home'?0:e.key==='End'?tabs.length-1:e.key==='ArrowRight'?(idx+1)%tabs.length:(idx-1+tabs.length)%tabs.length;
+ intelSwitchTab(tabs[nextIdx],true);
+});
 
 document.addEventListener('click',async e=>{
  const button=e.target.closest('button');
@@ -664,11 +706,7 @@ document.addEventListener('click',async e=>{
  if(button.dataset.manageSub){signalManageSub=button.dataset.manageSub;signalTab='manage';intelSyncSignalsView();return;}
  if(button.hasAttribute('data-signal-more')){signalFeedLimit+=18;intelSyncSignalsView();return;}
  if(button.dataset.signalTab){
-  const next=button.dataset.signalTab;
-  if(next==='sources'){signalTab='manage';signalManageSub='sources';}
-  else{signalTab=next;if(next==='manage'&&button.closest('.intel-tabs'))signalManageSub='collector';}
-  if(['ads','video','manage'].includes(signalTab))socialPlatform='all';
-  render();
+  intelSwitchTab(button.dataset.signalTab,!!button.closest?.('.intel-tabs'));
   return;
  }
  if(button.hasAttribute('data-signals-refresh')){loadSignals(true);loadReach();loadSocial();return;}
@@ -681,7 +719,7 @@ document.addEventListener('click',async e=>{
   return;
  }
  if(button.hasAttribute('data-video-signal')){
-  modal(`<form id="video-signal-form"><h2>登记短视频线索</h2><div class="field"><label>标题 / 看到的内容</label><input name="title" required maxlength="200"></div><div class="modal-grid"><div class="field"><label>平台</label><select name="platform"><option>小红书</option><option>抖音</option><option>Facebook</option><option>TikTok</option><option>YouTube</option></select></div><div class="field"><label>建议产线</label><select name="channel"><option value="factory">真实拍摄</option><option value="calm">翡翠故事</option><option value="ads">解压视频</option></select></div></div><div class="field"><label>视频链接</label><input name="source" type="url" required placeholder="https://..."></div><div class="field"><label>实际看到的指标与采集日期</label><textarea name="notes" placeholder="例如：点赞 320，评论 18，2026-12-04 观察；不要填写推测数据。" required></textarea></div><div class="modal-footer"><button type="button" data-action="close-modal">取消</button><button class="primary">保存线索</button></div></form>`);
+  modal(`<form id="video-signal-form"><h2>登记短视频线索</h2><div class="field"><label for="vsig-title">标题 / 看到的内容</label><input id="vsig-title" name="title" required maxlength="200"></div><div class="modal-grid"><div class="field"><label for="vsig-platform">平台</label><select id="vsig-platform" name="platform"><option>小红书</option><option>抖音</option><option>Facebook</option><option>TikTok</option><option>YouTube</option></select></div><div class="field"><label for="vsig-channel">建议产线</label><select id="vsig-channel" name="channel"><option value="factory">真实拍摄</option><option value="calm">翡翠故事</option><option value="ads">解压视频</option></select></div></div><div class="field"><label for="vsig-source">视频链接</label><input id="vsig-source" name="source" type="url" required placeholder="https://..."></div><div class="field"><label for="vsig-notes">实际看到的指标与采集日期</label><textarea id="vsig-notes" name="notes" placeholder="例如：点赞 320，评论 18，2026-12-04 观察；不要填写推测数据。" required></textarea></div><div class="modal-footer"><button type="button" data-action="close-modal">取消</button><button class="primary">保存线索</button></div></form>`);
  }
 });
 
@@ -766,7 +804,7 @@ document.addEventListener('click',async e=>{
   if(b.hasAttribute('data-signals-config')){
    if(!signalFeed.config)throw Error('请等待当前来源配置载入完成');
    const c=signalFeed.config;
-   modal(`<form id="signal-config-form"><h2>翡翠情报 · 检索设置</h2><p class="caption">公开索引与定向检索；地区是搜索范围，实际地区需核实。</p><h3>检索地区</h3><div class="grid-two">${Object.entries(signalRegionLabels).map(([k,l])=>`<label class="check"><input type="checkbox" name="regions" value="${k}" ${c.regions.includes(k)?'checked':''}>${l}</label>`).join('')}</div><h3>语言</h3>${Object.entries(signalLanguageLabels).map(([k,l])=>`<label class="check"><input type="checkbox" name="languages" value="${k}" ${c.languages.includes(k)?'checked':''}>${l}</label>`).join('')}<div class="field"><label>关键词（每行一个，最多30个）</label><textarea name="keywords" rows="6">${esc(c.keywords.join('\n'))}</textarea></div><div class="field"><label>排除词（每行一个）</label><textarea name="exclude" rows="3">${esc(c.exclude.join('\n'))}</textarea></div><label class="check"><input name="domesticEnabled" type="checkbox" ${c.domesticEnabled!==false?'checked':''}>启用国内平台线索：抖音与B站热搜（需选中国大陆）</label><label class="check"><input name="webEnabled" type="checkbox" ${c.webEnabled?'checked':''}>启用 Agent-Reach / Exa 定向网页检索：媒体、公众号、消费者讨论</label><div class="modal-footer"><button type="button" data-action="close-modal">取消</button><button class="primary">保存并刷新</button></div></form>`);
+   modal(`<form id="signal-config-form"><h2>翡翠情报 · 检索设置</h2><p class="caption">公开索引与定向检索；地区是搜索范围，实际地区需核实。</p><h3>检索地区</h3><div class="grid-two">${Object.entries(signalRegionLabels).map(([k,l])=>`<label class="check"><input type="checkbox" name="regions" value="${k}" ${c.regions.includes(k)?'checked':''}>${l}</label>`).join('')}</div><h3>语言</h3>${Object.entries(signalLanguageLabels).map(([k,l])=>`<label class="check"><input type="checkbox" name="languages" value="${k}" ${c.languages.includes(k)?'checked':''}>${l}</label>`).join('')}<div class="field"><label for="sigcfg-keywords">关键词（每行一个，最多30个）</label><textarea id="sigcfg-keywords" name="keywords" rows="6">${esc(c.keywords.join('\n'))}</textarea></div><div class="field"><label for="sigcfg-exclude">排除词（每行一个）</label><textarea id="sigcfg-exclude" name="exclude" rows="3">${esc(c.exclude.join('\n'))}</textarea></div><label class="check"><input name="domesticEnabled" type="checkbox" ${c.domesticEnabled!==false?'checked':''}>启用国内平台线索：抖音与B站热搜（需选中国大陆）</label><label class="check"><input name="webEnabled" type="checkbox" ${c.webEnabled?'checked':''}>启用 Agent-Reach / Exa 定向网页检索：媒体、公众号、消费者讨论</label><div class="modal-footer"><button type="button" data-action="close-modal">取消</button><button class="primary">保存并刷新</button></div></form>`);
   }
   if(b.dataset.signalIgnore){
    const record=rows.find(r=>r.id==='settings');if(!record)throw Error('工作台设置尚未载入');
