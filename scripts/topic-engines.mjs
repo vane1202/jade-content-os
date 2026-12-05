@@ -20,9 +20,10 @@ export function findWorkBuddyEntry(local=process.env.LOCALAPPDATA||path.join(os.
  for(const root of roots.filter(Boolean)){const entry=path.join(root,'resources/app.asar.unpacked/cli/bin/codebuddy'),bundle=path.join(root,'resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs');if(fs.existsSync(entry)&&fs.existsSync(bundle))return entry;}
  return null;
 }
-export function geminiDesktopInstalled(local=process.env.LOCALAPPDATA||path.join(os.homedir(),'AppData/Local')){return fs.existsSync(path.join(local,'Google/Gemini/Gemini.exe'));}
-export function topicEngines(){return ['codex','grok','workbuddy'].map(id=>{const entry=findEngine(id),installed=!!entry;return {id,label:id==='workbuddy'&&!entry?.includes('app.asar.unpacked')?'WorkBuddy / CodeBuddy CLI':engineLabels[id],available:installed,status:installed?(id==='workbuddy'?(entry.includes('app.asar.unpacked')?'桌面内置入口 · 登录未连通':'官方CLI已安装 · 登录与额度在提交时验证'):'已检测到 · 登录与额度在提交时验证'):'未检测到本地程序'};});}
-export function scriptEngines(){return [{id:'claude-desktop',label:'Claude 桌面协作（手动复制／回填）',available:true,mode:'manual',status:'使用已登录的Claude桌面端；手动复制任务与回填结果'},...['codex','grok','workbuddy'].map(id=>{const installed=!!findEngine(id);return {id,label:engineLabels[id],available:installed,status:installed?'已安装 · 登录与额度在提交时验证':'未检测到本地CLI'};})];}
+export function findGeminiDesktopExecutable(local=process.env.LOCALAPPDATA||path.join(os.homedir(),'AppData/Local')){const p=path.join(local,'Google/Gemini/Gemini.exe');return fs.existsSync(p)?p:null;}
+export function geminiDesktopInstalled(local=process.env.LOCALAPPDATA||path.join(os.homedir(),'AppData/Local')){return !!findGeminiDesktopExecutable(local);}
+export function topicEngines(){return ['codex','gemini','workbuddy'].map(id=>{const entry=findEngine(id),installed=!!entry;return {id,label:id==='workbuddy'&&!entry?.includes('app.asar.unpacked')?'WorkBuddy / CodeBuddy CLI':engineLabels[id],available:installed,status:installed?(id==='workbuddy'?(entry.includes('app.asar.unpacked')?'桌面内置入口 · 登录未连通':'官方CLI已安装 · 登录与额度在提交时验证'):'已检测到 · 登录与额度在提交时验证'):'未检测到本地程序'};});}
+export function scriptEngines(){return [{id:'claude-desktop',label:'Claude 桌面协作（手动复制／回填）',available:true,mode:'manual',status:'使用已登录的Claude桌面端；手动复制任务与回填结果'},...['codex','gemini','workbuddy'].map(id=>{const installed=!!findEngine(id);return {id,label:engineLabels[id],available:installed,status:installed?'已安装 · 登录与额度在提交时验证':'未检测到本地CLI'};})];}
 function parseWorkBuddyText(raw){
  try{return JSON.parse(raw.trim());}catch{}
  const blocks=[...raw.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)];
@@ -81,7 +82,7 @@ export async function runTopicEngine(prompt,runDir,schema,{engine='codex',candid
   fs.writeFileSync(policy,'[[rule]]\ntoolName = "*"\ndecision = "deny"\npriority = 999\n\n[[rule]]\nmcpName = "*"\ndecision = "deny"\npriority = 999\n');
   fs.writeFileSync(settings,JSON.stringify({tools:{core:[]},mcp:{allowed:[]},hooks:{enabled:false},context:{fileName:[]},adminPolicyPaths:[policy]}));
   env.GEMINI_CLI_SYSTEM_SETTINGS_PATH=settings;
-  args=['--prompt','请依据标准输入中的资料生成选题，只输出JSON。','--output-format','json','--extensions','none','--approval-mode','default'];
+  args=['--prompt','请严格依据标准输入中的任务与资料生成结果，只输出JSON。','--output-format','json','--extensions','none','--approval-mode','default'];
   stdin=fs.readFileSync(promptFile,'utf8');
  }
  if(/\.m?js$/i.test(command)){args=[command,...args];command=process.execPath;}

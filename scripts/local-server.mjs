@@ -1,6 +1,6 @@
 import {creativeLeadKind} from '../src/creative-leads.js';
 import {loadStyles} from './load-styles.mjs';
-import {topicEngines,scriptEngines} from './topic-engines.mjs';
+import {topicEngines,scriptEngines,findGeminiDesktopExecutable} from './topic-engines.mjs';
 import {createDriveBackup} from './drive-backup.mjs';
 import {createMatrixEnvironments} from './matrix-environments.mjs';
 import {validateMatrixAccount} from '../src/matrix-data.js';
@@ -12,9 +12,10 @@ import {createReachCollector} from './agent-reach-collector.mjs';
 import {createWebPlanService} from './codex-web-service.mjs';
 import {createScriptService} from './codex-script-service.mjs';
 import {createPublishingService} from './publishing-service.mjs';
-import {createCharacterLabService} from './character-lab-service.mjs';
+import {createCharacterLabService,findDreaminaExecutable} from './character-lab-service.mjs';
 import {createViralStructureService} from './viral-structure-service.mjs';
 import http from 'node:http';
+import {spawn} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -66,6 +67,7 @@ try{
  if(viralDeleteMatch)return reply(viralStructures.remove(decodeURIComponent(viralDeleteMatch[1])));
  if(req.method==='GET'&&url.pathname==='/api/script-engines')return reply({engines:scriptEngines()});
  if(req.method==='GET'&&url.pathname==='/api/topic-engines')return reply({engines:topicEngines()});
+ if(req.method==='GET'&&url.pathname==='/api/video-tools/status')return reply({local:true,geminiDesktop:!!findGeminiDesktopExecutable(),dreaminaCli:!!findDreaminaExecutable()});
  if(req.method==='GET'&&url.pathname==='/api/topic-reviews'){const reviews=planningReviews(state.items.filter(i=>i.kind!=='task'||i.payload.contentFormat!=='legacy_ads'&&(i.payload.channel!=='calm'||i.payload.contentFormat==='jade_story'||i.payload.story)));return reply({reviews,total:reviews.length,publication:reviews.filter(r=>r.recordType==='publication').length,summary:reviews.filter(r=>r.recordType==='content_summary').length,limit:15});}
  if(req.method==='GET'&&url.pathname==='/api/topic-jobs')return reply({job:publicTopicJob(topicService.latest(url.searchParams.get('date')))});
  if(req.method==='GET'&&url.pathname.startsWith('/api/topic-jobs/'))return reply(publicTopicJob(topicService.get(url.pathname.slice('/api/topic-jobs/'.length))));
@@ -110,6 +112,7 @@ try{
   if(req.method==='POST'&&url.pathname==='/api/topic-generate')return reply(topicService.start(data));
   if(req.method==='POST'&&url.pathname==='/api/topic-accept'){const result=topicService.accept(data.jobId,data.selections);return reply({...result,job:publicTopicJob(topicService.get(result.job.id))});}
   if(req.method==='POST'&&url.pathname==='/api/matrix/open')return reply(matrixEnvironments.open(data.accountId));
+  if(req.method==='POST'&&url.pathname==='/api/video-tools/launch-gemini'){const exe=findGeminiDesktopExecutable();if(!exe)return reply({error:'未检测到本机 Gemini 客户端，可点击「Gemini 网页备用」打开'},400);spawn(exe,[],{detached:true,stdio:'ignore',windowsHide:false}).unref();return reply({ok:true,launched:'gemini-desktop'});}
   if(req.method==='POST'&&url.pathname==='/api/web-plan-generate')return reply(webPlanService.start(data));
   if(req.method==='POST'&&url.pathname==='/api/publishing/config')return reply(publishing.save(data.platform,data));
   if(req.method==='POST'&&url.pathname==='/api/publishing/open')return reply(data.accountId?matrixEnvironments.open(data.accountId):publishing.open(data.platform));
