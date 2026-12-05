@@ -64,6 +64,30 @@ export function parseReachProfiles(output){
  // Legacy 1.x text format: "  abc123 — connected v1.0".
  return [...text.matchAll(/^\s*(?:[•·]\s*)?([\w-]+)\s*(?:—|:)\s*connected\b/gm)].map(m=>({id:m[1],label:m[1]}));
 }
+
+export function parseReachSearchOutput(output){
+ const text=String(output||'').trim();
+ if(!text)throw Error('搜索返回格式与当前适配器不匹配');
+ let parsed;
+ try{
+  parsed=JSON.parse(text);
+ }catch{
+  const objIdx=text.indexOf('{'),arrIdx=text.indexOf('[');
+  const start=objIdx===-1?arrIdx:arrIdx===-1?objIdx:Math.min(objIdx,arrIdx);
+  const end=start===objIdx?text.lastIndexOf('}'):text.lastIndexOf(']');
+  if(start<0||end<start)throw Error('搜索返回格式与当前适配器不匹配');
+  try{parsed=JSON.parse(text.slice(start,end+1));}catch{throw Error('搜索返回格式与当前适配器不匹配');}
+ }
+ if(Array.isArray(parsed))return parsed;
+ if(parsed&&typeof parsed==='object'){
+  if(parsed.ok===false)throw Error(reachCliError({message:String(parsed.error?.message||''),stderr:JSON.stringify(parsed.error||{})}));
+  if(parsed.ok===true){
+   if(Array.isArray(parsed.data))return parsed.data;
+   if(parsed.data===null||parsed.data===undefined)return [];
+  }
+ }
+ throw Error('搜索返回格式与当前适配器不匹配');
+}
 const metric=v=>typeof v==='number'&&Number.isFinite(v)&&v>=0?v:typeof v==='string'&&/^\d[\d,]*$/.test(v.trim())?Number(v.replaceAll(',','')):null;
 
 export function normalizeReach(r,platform,query,now=Date.now(),options={}){
@@ -211,7 +235,7 @@ export function createReachCollector(dir,runner=runReachCli){
     try{
      const cmd=platform==='Facebook'?['jade-facebook','ads-library',keyword]:platform==='YouTube'?['youtube','search',keyword,'--type','shorts']:platform==='Douyin'?['douyin','search',keyword]:platform==='Xiaohongshu'?['xiaohongshu','search',keyword,'--sort','most-liked','--note-type','video']:['tiktok','search',keyword];
      const output=await runner('cli',['--profile',c.profile,...cmd,'--limit',String(c.limit),'-f','json','--window','background']);
-     const data=JSON.parse(output);if(!Array.isArray(data))throw Error('搜索返回格式与当前适配器不匹配');
+     const data=parseReachSearchOutput(output);
      const items=data.map(r=>normalizeReach(r,platform,keyword,Date.now(),{crossCategory:c.crossCategory})).filter(Boolean);
      if(platform==='Facebook'&&items.length>0){
       const nowMs=Date.now();

@@ -1,5 +1,5 @@
 import {test} from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
-import {validateReachConfig,parseReachProfiles,normalizeReach,createReachCollector,reachCliError} from '../scripts/agent-reach-collector.mjs';
+import {validateReachConfig,parseReachProfiles,parseReachSearchOutput,normalizeReach,createReachCollector,reachCliError} from '../scripts/agent-reach-collector.mjs';
 test('YouTube only accepts confirmed Shorts links and preserves nonnumeric observations',()=>{
  const i=normalizeReach({title:'翡翠珠子排列',url:'https://youtube.com/shorts/abcdefghijk?feature=share',channel:'jade',views:'1.2万次观看',published:'2 days ago'},'YouTube','翡翠');
  assert.equal(i.contentType,'shorts');assert.equal(i.metrics.views,null);assert.equal(i.rawMetrics.views,'1.2万次观看');assert.equal(i.publishedAt,null);assert.equal(i.publishedLabel,'2 days ago');assert.equal(i.url,'https://www.youtube.com/shorts/abcdefghijk');
@@ -73,5 +73,39 @@ test('pruneStaleAds removes only old non-manual Facebook ads and successful FB c
   assert.ok(ids.includes('tk-1'));
   assert.equal(ids.includes('fb-ad-1'),false);
   assert.equal(ids.includes('fb-ad-2'),false);
+ }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+test('parseReachSearchOutput unwraps OpenCLI 2.x envelopes, handles errors/noise, and preserves raw arrays',async()=>{
+ assert.deepEqual(parseReachSearchOutput('{"ok":true,"data":[{"title":"翡翠吊坠"}]}'),[{title:'翡翠吊坠'}]);
+ assert.deepEqual(parseReachSearchOutput('{"ok":true,"data":null}'),[]);
+ assert.deepEqual(parseReachSearchOutput('[{"title":"原始数组"}]'),[{title:'原始数组'}]);
+ assert.deepEqual(parseReachSearchOutput('notice banner\n{"ok":true,"data":[{"id":1}]}\nUpdate available'),[{id:1}]);
+ assert.throws(()=>parseReachSearchOutput('{"ok":false,"error":{"message":"login required"}}'),/平台登录不可用/);
+ assert.throws(()=>parseReachSearchOutput('{"ok":true,"data":{"not":"array"}}'),/搜索返回格式与当前适配器不匹配/);
+ assert.throws(()=>parseReachSearchOutput('not json at all'),/搜索返回格式与当前适配器不匹配/);
+
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jade-reach-envelope-'));
+ try{
+  fs.writeFileSync(path.join(dir,'agent-reach.json'),JSON.stringify({
+   settings:{profile:'p1',keywords:['翡翠'],viralKeywords:[],facebookQuery:'珠宝翡翠',facebookQueries:['珠宝翡翠'],platforms:['YouTube'],crossCategory:true,limit:5,intervalHours:6,enabled:false},
+   items:[],
+   connection:{profiles:[{id:'p1',label:'p1'}]},
+   errors:[],
+   lastAttempt:null,
+   updatedAt:null
+  }));
+  const collector=createReachCollector(dir,async()=>JSON.stringify({
+   ok:true,
+   data:[{title:'天然冰种翡翠手镯展示',url:'https://www.youtube.com/shorts/abcdefghijk',channel:'翠作测试',views:'1200'}]
+  }));
+  collector.start();
+  await new Promise(r=>setTimeout(r,50));
+  const st=collector.status();
+  assert.equal(st.errors.length,0);
+  assert.equal(st.items.length,1);
+  assert.equal(st.items[0].platform,'YouTube');
+  assert.equal(st.connection.youtubeResult.returned,1);
+  assert.equal(st.connection.youtubeResult.matched,1);
  }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });
