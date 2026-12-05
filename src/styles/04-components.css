@@ -543,6 +543,29 @@ tbody tr:hover {
   word-break: break-all;
 }
 
+.path-disclosure {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--mute);
+}
+
+.path-disclosure summary {
+  cursor: pointer;
+  color: var(--mute);
+}
+
+.path-disclosure code {
+  display: block;
+  margin-top: 6px;
+  padding: 6px 8px;
+  background: var(--sidebar);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-control);
+  font-size: 12px;
+  color: var(--ink2);
+  word-break: break-all;
+}
+
 .timeline {
   border-left: 2px solid var(--line);
   margin-left: 8px;

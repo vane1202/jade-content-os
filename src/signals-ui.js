@@ -145,7 +145,13 @@ function intelCollectionStatus(group,hasItems=false){
 }
 
 function intelCleanExcerpt(raw,title){
- const s=toSimple(String(raw||'')).replace(/\s*\.\.\.\s*/g,' · ').replace(/\s+/g,' ').trim();
+ const s=toSimple(String(raw||''))
+  .replace(/(?:^|\s)#{1,6}\s+/g,' ')
+  .replace(/\*\*([^*]+)\*\*/g,'$1')
+  .replace(/`([^`]+)`/g,'$1')
+  .replace(/\s*\.\.\.\s*/g,' · ')
+  .replace(/\s+/g,' ')
+  .trim();
  if(!s)return '';
  const norm=v=>v.toLowerCase().replace(/[\s\p{P}]/gu,'');
  if(norm(s)===norm(toSimple(String(title||''))))return '';
@@ -179,7 +185,7 @@ function intelSignalCard(i){
   </details>
   <footer class="intel-item-footer intel-card-footer">
    <div class="intel-card-primary-actions">
-    ${promoted?`<span class="badge green">✓ 已转选题</span><button type="button" class="quiet button-small" data-open="${esc(promoted.id)}">查看脚本 ↗</button>`:`<button type="button" class="button-small" data-signal-topic="${esc(i.id)}">＋ 一键转选题</button>`}
+    ${promoted?`<span class="badge green">✓ 已转选题</span><button type="button" class="quiet button-small" data-open="${esc(promoted.id)}">查看脚本 ↗</button>`:`<button type="button" class="button-small" data-signal-topic="${esc(i.id)}">＋ 转入选题</button>`}
    </div>
    <div class="intel-card-secondary-actions">
     <button type="button" class="intel-save ${saved?'is-saved':''}" data-signal-save="${esc(i.id)}" aria-label="${saved?'已收藏':'收藏'}：${esc(i.title)}" ${saved?'disabled':''}>${saved?'已收藏':'收藏'}</button>
@@ -235,7 +241,7 @@ function intelMediaCard(i){
   </details>
   <footer class="intel-item-footer intel-card-footer">
    <div class="intel-card-primary-actions">
-    ${promoted?`<span class="badge green">✓ 已转选题</span><button type="button" class="quiet button-small" data-open="${esc(promoted.id)}">查看脚本 ↗</button>`:`<button type="button" class="button-small" data-media-promote="${esc(i.id)}">＋ 一键转选题</button>`}
+    ${promoted?`<span class="badge green">✓ 已转选题</span><button type="button" class="quiet button-small" data-open="${esc(promoted.id)}">查看脚本 ↗</button>`:`<button type="button" class="button-small" data-media-promote="${esc(i.id)}">＋ 转入选题</button>`}
     ${structBtn}
    </div>
    <div class="intel-card-secondary-actions">
@@ -262,7 +268,7 @@ function intelVideoRow(i,index){
  const existingStruct=typeof findStructureForMedia==='function'?findStructureForMedia(i):null;
  const structBtn=existingStruct?'<button type="button" class="quiet button-small" data-structure-detail="'+esc(existingStruct.id)+'">✓ 查看结构</button>':(typeof openViralAnalyzeModal==='function'?'<button type="button" class="quiet button-small" data-viral-analyze="'+esc(i.id)+'">⚡ 拆解结构</button>':'');
  const metric=k=>{const m=reachMetricObservation(i,k);return m.value===null?'未返回':(m.approximate?'约':'')+m.value.toLocaleString('zh-CN');};
- return '<article class="intel-video-row '+(saved?'is-saved':'')+(promoted?' is-promoted':'')+'" data-intel-saved="'+saved+'"><span class="intel-video-number mono" aria-label="列表序号 '+(index+1)+'">'+String(index+1).padStart(2,'0')+'</span>'+intelVideoCover(i)+'<div class="intel-video-copy"><div class="intel-video-source"><span class="badge '+cm.color+'">'+esc(cm.short)+'</span>'+scopeBadge+'<span>'+esc(platform)+'</span>'+(author?'<span class="intel-video-author">'+esc(author)+'</span>':'')+'</div><div class="intel-video-metrics"><span class="intel-metric-pill mono">播放 '+esc(metric('views'))+'</span><span class="intel-metric-pill mono">点赞 '+esc(metric('likes'))+'</span><span class="intel-metric-pill mono">评论 '+esc(metric('comments'))+'</span></div><details class="intel-video-detail"><summary><h3>'+esc(title)+'</h3><span class="intel-video-detail-toggle">详情 <span aria-hidden="true">⌄</span></span></summary><div class="intel-video-detail-body"><p><strong>原始标题</strong><br>'+esc(rawTitle)+'</p><p>来源：'+esc(i.provider||i._provider||'来源待核实')+'<br>作者：'+esc(i.author||'未返回')+'</p><p>播放 '+metric('views')+' · 点赞 '+metric('likes')+'<br>评论 '+metric('comments')+' · 分享 '+metric('shares')+'</p><p>发布时间：'+esc(i.publishedAt?intelDate(i.publishedAt):'未返回')+'<br>采集时间：'+esc(intelDate(i.collectedAt))+'</p><p>原始指标：'+esc(JSON.stringify(i.rawMetrics||{}))+'</p><p>'+esc(i.angle||'原始样本；画面与实际效果待核实。')+'</p></div></details></div><div class="intel-video-actions">'+(promoted?'<span class="badge green">✓ 已转选题</span><button type="button" class="quiet button-small" data-open="'+esc(promoted.id)+'">查看脚本 ↗</button>':'<button type="button" class="button-small" data-media-promote="'+esc(i.id)+'">＋ 一键转选题</button>')+structBtn+intelLink(i.url,'查看视频')+'<div class="intel-video-subactions"><button class="intel-save '+(saved?'is-saved':'')+'" data-'+i._provider+'-save="'+esc(i.id)+'" aria-label="'+(saved?'已收藏':'收藏')+'：'+esc(i.title)+'" '+(saved?'disabled':'')+'>'+(saved?'已收藏':'收藏')+'</button><button type="button" class="quiet button-small" data-signal-ignore="'+esc(i.id)+'">忽略</button></div></div></article>';
+ return '<article class="intel-video-row '+(saved?'is-saved':'')+(promoted?' is-promoted':'')+'" data-intel-saved="'+saved+'"><span class="intel-video-number mono" aria-label="列表序号 '+(index+1)+'">'+String(index+1).padStart(2,'0')+'</span>'+intelVideoCover(i)+'<div class="intel-video-copy"><div class="intel-video-source"><span class="badge '+cm.color+'">'+esc(cm.short)+'</span>'+scopeBadge+'<span>'+esc(platform)+'</span>'+(author?'<span class="intel-video-author">'+esc(author)+'</span>':'')+'</div><div class="intel-video-metrics"><span class="intel-metric-pill mono">播放 '+esc(metric('views'))+'</span><span class="intel-metric-pill mono">点赞 '+esc(metric('likes'))+'</span><span class="intel-metric-pill mono">评论 '+esc(metric('comments'))+'</span></div><details class="intel-video-detail"><summary><h3>'+esc(title)+'</h3><span class="intel-video-detail-toggle">详情 <span aria-hidden="true">⌄</span></span></summary><div class="intel-video-detail-body"><p><strong>原始标题</strong><br>'+esc(rawTitle)+'</p><p>来源：'+esc(i.provider||i._provider||'来源待核实')+'<br>作者：'+esc(i.author||'未返回')+'</p><p>播放 '+metric('views')+' · 点赞 '+metric('likes')+'<br>评论 '+metric('comments')+' · 分享 '+metric('shares')+'</p><p>发布时间：'+esc(i.publishedAt?intelDate(i.publishedAt):'未返回')+'<br>采集时间：'+esc(intelDate(i.collectedAt))+'</p><p>原始指标：'+esc(JSON.stringify(i.rawMetrics||{}))+'</p><p>'+esc(i.angle||'原始样本；画面与实际效果待核实。')+'</p></div></details></div><div class="intel-video-actions">'+(promoted?'<span class="badge green">✓ 已转选题</span><button type="button" class="quiet button-small" data-open="'+esc(promoted.id)+'">查看脚本 ↗</button>':'<button type="button" class="button-small" data-media-promote="'+esc(i.id)+'">＋ 转入选题</button>')+structBtn+intelLink(i.url,'查看视频')+'<div class="intel-video-subactions"><button class="intel-save '+(saved?'is-saved':'')+'" data-'+i._provider+'-save="'+esc(i.id)+'" aria-label="'+(saved?'已收藏':'收藏')+'：'+esc(i.title)+'" '+(saved?'disabled':'')+'>'+(saved?'已收藏':'收藏')+'</button><button type="button" class="quiet button-small" data-signal-ignore="'+esc(i.id)+'">忽略</button></div></div></article>';
 }
 
 function intelSavedCard(i){
@@ -282,7 +288,7 @@ function intelSavedCard(i){
   <details class="intel-detail"><summary>查看完整记录与来源</summary><div class="intel-detail-body"><p>${esc(toSimple(i.payload?.notes||''))}</p>${safeLink(i.payload?.source)}</div></details>
   <footer class="intel-item-footer intel-card-footer">
    <div class="intel-card-primary-actions">
-    ${promoted?`<span class="badge green">✓ 已转选题</span><button type="button" class="quiet button-small" data-open="${esc(promoted.id)}">查看脚本 ↗</button>`:`<button type="button" class="button-small" data-signal-promote="${esc(i.id)}">＋ 一键转选题</button>`}
+    ${promoted?`<span class="badge green">✓ 已转选题</span><button type="button" class="quiet button-small" data-open="${esc(promoted.id)}">查看脚本 ↗</button>`:`<button type="button" class="button-small" data-signal-promote="${esc(i.id)}">＋ 转入选题</button>`}
    </div>
    <div class="intel-card-secondary-actions">
     <button type="button" class="quiet button-small" data-edit-record="${esc(i.id)}">编辑</button>
@@ -436,7 +442,6 @@ function intelFilters(){
  const grp=intelActiveFeedGroup();
  return `<div class="intel-filters intel-filterbar">
   <div class="filters intel-lane-pills" role="group" aria-label="情报产线筛选">${intelLaneOptions().map(([k,l])=>`<button type="button" data-signal-lane="${k}" class="${signalLane===k?'selected':''}" aria-pressed="${signalLane===k}">${l}</button>`).join('')}</div>
-  <div class="intel-local-search"><span aria-hidden="true">⌕</span><input type="search" data-local-search="signals" aria-label="局部搜索情报" placeholder="搜索标题、痛点、来源…" value="${esc(query)}"></div>
   <div class="actions intel-filter-selects">
    <button type="button" class="intel-toggle-pill ${signalOnlyUnconverted?'is-active':''}" data-signal-unconverted aria-pressed="${signalOnlyUnconverted}">仅看未转化</button>
    ${grp!=='video'?`<label><span class="sr-only">语言</span><select aria-label="语言" class="${signalLanguage!=='all'?'intel-filter-active':''}" data-signal-language><option value="all">全部语言</option>${Object.entries(signalLanguageLabels).map(([k,v])=>`<option value="${k}" ${signalLanguage===k?'selected':''}>${v}</option>`).join('')}</select></label>
@@ -593,9 +598,9 @@ function signalsBodyHtml(){
     <button type="button" class="intel-pill ${signalSavedFilter==='unconverted'?'is-active':''}" data-saved-filter="unconverted">待转化 <span class="mono">${unconverted.length}</span></button>
     <button type="button" class="intel-pill ${signalSavedFilter==='converted'?'is-active':''}" data-saved-filter="converted">已转选题 <span class="mono">${converted.length}</span></button>
    </div>
-   <div class="actions"><button type="button" class="primary button-small" data-action="quick">＋ 快速记灵感</button></div>
+   <div class="actions"></div>
   </div>
-  ${list.length?`<div class="intel-card-grid intel-full-list">${list.map(intelSavedCard).join('')}</div>`:'<div class="intel-empty"><strong>还没有匹配的灵感记录</strong><p>把客户问题、现场看到的料子、或收藏的高参考价值视频存到这里，随时一键转入选题池。</p><button type="button" data-action="quick">＋ 快速记灵感</button></div>'}`;
+  ${list.length?`<div class="intel-card-grid intel-full-list">${list.map(intelSavedCard).join('')}</div>`:'<div class="intel-empty"><strong>还没有匹配的灵感记录</strong><p>把客户问题、现场看到的料子、或收藏的高参考价值视频存到这里，随时转入选题池。</p><button type="button" data-action="quick">＋ 记灵感</button></div>'}`;
  }
 
  // Manage & Sources tab
@@ -603,7 +608,7 @@ function signalsBodyHtml(){
  const errors=[signalError,...(signalFeed.errors||[])].filter(Boolean);
  return `<div class="intel-detail-toolbar">
   <div class="intel-subtabs" role="group" aria-label="采集管理子面板">
-   <button type="button" class="intel-pill ${sub==='collector'?'is-active':''}" data-manage-sub="collector">采集工具（Agent-Reach / Apify）</button>
+   <button type="button" class="intel-pill ${sub==='collector'?'is-active':''}" data-manage-sub="collector">平台采集工具</button>
    <button type="button" class="intel-pill ${sub==='sources'?'is-active':''}" data-manage-sub="sources">来源状态与检索词</button>
   </div>
   <div class="actions"><button type="button" class="quiet" data-signals-config>检索设置</button><button type="button" data-signals-refresh ${signalLoading?'disabled':''}>${signalLoading?'正在更新…':'立即刷新文字源'}</button></div>
@@ -621,7 +626,7 @@ function signalsPage(){
  if(!socialLoaded){socialLoaded=true;queueMicrotask(loadSocial);}
  if(typeof viralStructuresLoaded!=='undefined'&&!viralStructuresLoaded&&typeof loadViralStructures==='function')queueMicrotask(()=>loadViralStructures());
  const grp=intelActiveFeedGroup();
- const head=`<div class="page-title intel-page-title"><div><h1>${intelTitles[signalTab]||'翡翠情报'}</h1><p>先按产线筛选高价值线索，核实后一步送入选题池。</p></div><div class="actions"><button class="quiet" data-signals-config>检索设置</button><button data-signals-refresh ${signalLoading?'disabled':''}>${signalLoading?'正在更新…':'刷新信息'}</button><button class="primary" data-action="quick">＋ 记灵感</button></div></div>`;
+ const head=`<div class="page-title intel-page-title"><div><div class="eyebrow">INTELLIGENCE</div><h1>翡翠情报</h1><p>先按产线筛选高价值线索，核实后一步送入选题池。</p></div><div class="actions"><button class="quiet" data-signals-config>检索设置</button><button class="primary" data-signals-refresh ${signalLoading?'disabled':''}>${signalLoading?'正在更新…':'刷新情报'}</button></div></div>`;
  return `<section class="page intelligence-page"><div data-slot="signals-tabs">${intelTabBarHtml()}</div>${head}${grp!=='manage'?intelFilters():''}<div data-slot="signals-body" id="intel-tabpanel" role="tabpanel" aria-labelledby="intel-tab-${grp}">${signalsBodyHtml()}</div></section>`;
 }
 
@@ -654,8 +659,6 @@ function intelSwitchTab(next,focusTab=false){
    el.setAttribute?.('aria-selected',String(active));
    el.setAttribute?.('tabindex',active?'0':'-1');
   }
-  const h1=pageEl.querySelector?.('.intel-page-title h1');
-  if(h1)h1.textContent=intelTitles[signalTab]||'翡翠情报';
   const existingFilter=pageEl.querySelector?.('.intel-filterbar');
   if(grp==='manage'&&existingFilter)existingFilter.remove?.();
   else if(grp!=='manage'&&existingFilter)existingFilter.outerHTML=intelFilters();
@@ -721,15 +724,6 @@ document.addEventListener('click',async e=>{
  if(button.hasAttribute('data-video-signal')){
   modal(`<form id="video-signal-form"><h2>登记短视频线索</h2><div class="field"><label for="vsig-title">标题 / 看到的内容</label><input id="vsig-title" name="title" required maxlength="200"></div><div class="modal-grid"><div class="field"><label for="vsig-platform">平台</label><select id="vsig-platform" name="platform"><option>小红书</option><option>抖音</option><option>Facebook</option><option>TikTok</option><option>YouTube</option></select></div><div class="field"><label for="vsig-channel">建议产线</label><select id="vsig-channel" name="channel"><option value="factory">真实拍摄</option><option value="calm">翡翠故事</option><option value="ads">解压视频</option></select></div></div><div class="field"><label for="vsig-source">视频链接</label><input id="vsig-source" name="source" type="url" required placeholder="https://..."></div><div class="field"><label for="vsig-notes">实际看到的指标与采集日期</label><textarea id="vsig-notes" name="notes" placeholder="例如：点赞 320，评论 18，2026-12-04 观察；不要填写推测数据。" required></textarea></div><div class="modal-footer"><button type="button" data-action="close-modal">取消</button><button class="primary">保存线索</button></div></form>`);
  }
-});
-
-document.addEventListener('input',e=>{
- if(e.target.dataset.localSearch!=='signals')return;
- query=e.target.value;
- const top=document.querySelector('#search');
- if(top&&top.value!==query)top.value=query;
- clearTimeout(e.target._localTimer);
- e.target._localTimer=setTimeout(()=>{intelSyncSignalsView();},160);
 });
 
 document.addEventListener('submit',async e=>{

@@ -327,6 +327,10 @@
   background: var(--sidebar);
 }
 
+.search[hidden] {
+  display: none;
+}
+
 .search:focus-within {
   border-color: var(--jade);
   outline: 2px solid var(--jade);

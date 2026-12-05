@@ -145,7 +145,7 @@ function openViralAnalyzeModal(item,autoStart=false){
  const defaultTranscript=item.transcript||'';
  const metricText=typeof reachMetricObservation==='function'?`播放 ${(()=>{const m=reachMetricObservation(item,'views');return m.value===null?'未返回':m.value.toLocaleString('zh-CN');})()} · 点赞 ${(()=>{const m=reachMetricObservation(item,'likes');return m.value===null?'未返回':m.value.toLocaleString('zh-CN');})()}`:'';
  modal(`<section class="viral-analyze-modal">
-  <h2>⚡ Codex 爆款结构拆解</h2>
+  <h2>⚡ 爆款结构拆解</h2>
   <div class="viral-analyze-source">
    <div class="viral-structure-badges">${viralScopeBadgeHtml(item)}<span class="intel-topic-tag">${esc(item.platform||'样本')}</span>${metricText?`<span class="caption mono">${esc(metricText)}</span>`:''}</div>
    <strong>${esc(toSimple(item.title||''))}</strong>
@@ -157,7 +157,7 @@ function openViralAnalyzeModal(item,autoStart=false){
    <div data-viral-analyze-status></div>
    <div class="modal-footer">
     <button type="button" data-action="close-modal">关闭</button>
-    <button type="submit" class="primary" data-viral-analyze-submit>开始 Codex 拆解（零额外API费用）</button>
+    <button type="submit" class="primary" data-viral-analyze-submit>开始 AI 结构拆解</button>
    </div>
   </form>
  </section>`);

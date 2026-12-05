@@ -186,7 +186,7 @@ test('3-column script desk renders live word metrics, checklist progress, amber 
   assert.ok(html.includes('data-script-list-toggle'));
   assert.ok(html.includes('data-slot="script-topic-scroll"'));
   assert.ok(html.includes('class="script-meta-bar"'));
-  assert.ok(html.includes('复制 Codex 策划稿'));
+  assert.ok(html.includes('复制策划提示词'));
   assert.ok(html.includes('data-script-word-metrics>约 16 字 · 预计 4 秒</span>'));
   assert.ok(html.includes('data-slot="script-checklist"'));
   assert.ok(html.includes('2/5'));

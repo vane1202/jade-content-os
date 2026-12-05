@@ -96,7 +96,7 @@ test('signalsPage renders single-row filterbar and inline promotes without leavi
   const html = ctx.signalsPage();
   assert.ok(html.includes('intel-filterbar'));
   assert.ok(html.includes('data-signal-lane="factory"'));
-  assert.ok(html.includes('data-local-search="signals"'));
+  assert.equal(html.includes('data-local-search="signals"'), false);
   assert.ok(html.includes('data-signal-promote="idea-1"'));
 
   const btn = { dataset: { signalPromote: 'idea-1' }, hasAttribute: () => false };
@@ -135,7 +135,7 @@ test('topicBankPage renders compact filterbar and switches cleanly between list 
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(new URL('../src/topic-codex-ui.js', import.meta.url), 'utf8'), ctx);
   const listHtml = ctx.topicBankPage();
-  assert.ok(listHtml.includes('data-local-search="topics"'));
+  assert.equal(listHtml.includes('data-local-search="topics"'), false);
   assert.ok(listHtml.includes('data-topic-view="list"'));
   assert.ok(listHtml.includes('data-topic-view="board"'));
   assert.ok(listHtml.includes('sticky-table-wrap'));
@@ -212,7 +212,7 @@ test('grok-web-ui renders 3-step collab capsule and [data-grok-copy] shows copie
   assert.ok(pageHtml.includes('待复制提示词'));
   assert.ok(pageHtml.includes('外部生成中'));
   assert.ok(pageHtml.includes('已回填成片'));
-  assert.ok(pageHtml.includes('一键复制 Grok 提示词'));
+  assert.ok(pageHtml.includes('一键复制提示词'));
 
   const ev = { target: { closest: sel => sel === 'button' ? copyBtn : null } };
   await Promise.all(clickListeners.filter(fn => fn.constructor.name === 'AsyncFunction').map(fn => fn(ev)));
@@ -224,7 +224,7 @@ test('grok-web-ui renders 3-step collab capsule and [data-grok-copy] shows copie
   assert.ok(stepsSlot.innerHTML.includes('is-done'));
   assert.equal(scheduledTimeout.ms, 2000);
   scheduledTimeout.fn();
-  assert.equal(copyBtn.textContent, '一键复制 Grok 提示词');
+  assert.equal(copyBtn.textContent, '一键复制提示词');
   assert.equal(copyBtn.classList.contains('is-copied'), false);
 });
 
