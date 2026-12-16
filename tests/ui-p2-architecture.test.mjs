@@ -295,7 +295,8 @@ test('full concatenated browser bundle evaluates without TDZ or ReferenceError a
     read('src/publishing-ui.js') + '\n' +
     read('src/matrix-ui.js') + '\n' +
     read('src/topic-codex-ui.js') + '\n' +
-    read('src/character-lab-ui.js') + '\n' +
+    read('src/character-lab/prompts.js').replaceAll('export ', '') + '\n' +
+    read('src/character-lab/client.js') + '\n' +
     read('src/viral-structure-ui.js');
 
   const els = new Map([

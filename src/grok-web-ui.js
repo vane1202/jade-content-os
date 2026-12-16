@@ -74,13 +74,13 @@ function grokPage(){
 }
 function webBoundCharactersHtml(t){
  if(!t||t.payload.channel!=='calm'||typeof characterLabList==='undefined')return '';
- const ids=new Set(t.payload.characterIds||[]),refIds=new Set(t.payload.referenceIds||[]);
- const bound=characterLabList.filter(c=>ids.has(c.id)||(c.linkedReferenceId&&refIds.has(c.linkedReferenceId)));
+ const ids=new Set(t.payload.characterIds||[]);
+ const bound=characterLabList.filter(c=>ids.has(c.id));
  if(!bound.length)return '';
  return '<div class="studio-setting-group"><div class="script-section-title"><h2>关联角色卡参考</h2><button type="button" class="quiet button-small" data-nav="characters">管理 ↗</button></div><div class="grok-char-strip">'+bound.map(c=>{
-  const card=(c.cards||[]).find(x=>x.id===c.activeCardId)||c.cards?.[0],imgUrl=card?`/api/characters/${encodeURIComponent(c.id)}/media/${encodeURIComponent(card.file)}`:'',p=c.profile||{};
-  const anchor=[c.name,p.gender,p.age?p.age+'岁':'',p.outfitStyle,p.jadeFocus,p.extraRequirements].filter(Boolean).join(' · ');
-  return `<article class="grok-char-card">${imgUrl?`<img src="${esc(imgUrl)}" alt="${esc(c.name)}">`:''}<div><strong>${esc(c.name)}</strong><small class="caption">${esc(p.outfitStyle||p.personality||'AI虚构故事角色')}</small><div class="grok-char-actions">${imgUrl?`<a class="studio-link" href="${esc(imgUrl)}" download="${esc((c.name||'character')+'-card.png')}">下载角色卡</a>`:''}<button type="button" class="quiet button-small" data-grok-char-consistency="${esc(anchor)}">填入一致性</button></div></div></article>`;
+  const p=c.profile||{},name=p.name||'未命名角色',imageId=c.card?.imageId||c.referenceImageId||'',imgUrl=imageId?`/api/character-lab/image/${encodeURIComponent(imageId)}`:'';
+  const anchor=[name,p.gender,p.age?String(p.age).replace(/岁$/,'')+'岁':'',p.region,p.height,p.occupation,p.personality,c.notes].filter(Boolean).join(' · ');
+  return `<article class="grok-char-card">${imgUrl?`<img src="${esc(imgUrl)}" alt="${esc(name)}">`:''}<div><strong>${esc(name)}</strong><small class="caption">${esc(p.occupation||p.personality||'AI虚构故事角色')}</small><div class="grok-char-actions">${imgUrl?`<a class="studio-link" href="${esc(imgUrl)}" download="${esc(name+'-card.png')}">下载角色卡</a>`:''}<button type="button" class="quiet button-small" data-grok-char-consistency="${esc(anchor)}">填入一致性</button></div></div></article>`;
  }).join('')+'</div></div>';
 }
 function webStudioForm(t){

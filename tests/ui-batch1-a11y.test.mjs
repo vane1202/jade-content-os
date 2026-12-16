@@ -87,29 +87,22 @@ test('CSS layers keep zero !important, zero var(--gold) text contrast issues, op
 });
 
 test('all JS form templates associate every <label> via for/id or nested control', () => {
-  const srcDir = new URL('../src', import.meta.url);
-  const files = fs.readdirSync(srcDir).filter(f => f.endsWith('.js')).sort();
-  for (const f of files) {
-    const txt = fs.readFileSync(new URL('../src/' + f, import.meta.url), 'utf8');
+  const files = [
+    ...fs.readdirSync(new URL('../src', import.meta.url)).filter(f => f.endsWith('.js')).sort().map(f => '../src/' + f),
+    '../src/character-lab/client.js'
+  ];
+  for (const rel of files) {
+    const txt = fs.readFileSync(new URL(rel, import.meta.url), 'utf8');
     for (const m of txt.matchAll(/<label\b([^>]*)>([\s\S]*?)<\/label>/g)) {
       const hasFor = /\bfor=/.test(m[1]);
       const hasNested = /<(input|select|textarea)\b/i.test(m[2]);
-      assert.ok(hasFor || hasNested, `${f} contains unassociated <label>: ${m[0].slice(0, 120)}`);
+      assert.ok(hasFor || hasNested, `${rel} contains unassociated <label>: ${m[0].slice(0, 120)}`);
     }
   }
 });
 
 test('characterLabCardItemHtml, characterLabStageHtml, and taskTable expose native <button> triggers', () => {
   const ctx = {
-    characterLabList: [],
-    characterLabLoading: false,
-    characterLabLoaded: true,
-    characterLabRoleFilter: 'all',
-    characterLabSelectedId: '',
-    characterLabJobs: new Map(),
-    characterLabPrompts: new Map(),
-    characterLabEngines: [],
-    characterLabSelectedEngine: 'codex',
     rows: [],
     esc: s => String(s ?? ''),
     toSimple: s => String(s ?? ''),
@@ -117,25 +110,26 @@ test('characterLabCardItemHtml, characterLabStageHtml, and taskTable expose nati
     api: async () => ({}),
     confirm: () => true,
     document: { addEventListener() {}, querySelector: () => null },
+    window: { addEventListener() {} },
     setInterval() {},
+    setTimeout,
+    clearTimeout,
     queueMicrotask() {}
   };
   vm.createContext(ctx);
-  vm.runInContext(fs.readFileSync(new URL('../src/character-lab-ui.js', import.meta.url), 'utf8'), ctx);
+  vm.runInContext(fs.readFileSync(new URL('../src/character-lab/prompts.js', import.meta.url), 'utf8').replaceAll('export ', ''), ctx);
+  vm.runInContext(fs.readFileSync(new URL('../src/character-lab/client.js', import.meta.url), 'utf8'), ctx);
   const cardHtml = ctx.characterLabCardItemHtml({
     id: 'c1',
-    name: '林晚晴',
-    roleType: 'jade_story',
-    template: 'jade',
-    profile: { gender: '女', age: '28' },
-    cards: [{ file: 'card-v1.png' }],
+    profile: { name: '林晚晴', gender: '女', age: '28', region: '成都' },
+    card: { imageId: 'img_1', createdAt: '2026-10-15T00:00:00Z' },
     updatedAt: '2026-10-15T00:00:00Z'
   });
   assert.ok(cardHtml.includes('class="char-card-open-btn"'));
   assert.ok(cardHtml.includes('<button type="button" class="char-card-open-btn" data-char-open="c1">林晚晴</button>'));
 
-  const stageHtml = ctx.characterLabStageHtml({ id: 'c1', name: '林晚晴', template: 'jade', profile: {} }, {}, '/api/media/c1/card-v1.png', null);
-  assert.ok(stageHtml.includes('<button type="button" class="char-zoom-trigger" data-char-zoom="/api/media/c1/card-v1.png"'));
+  const stageHtml = ctx.characterLabStageHtml({ id: 'c1', profile: { name: '林晚晴' } }, { imageId: 'img_1' }, '/api/character-lab/image/img_1', false);
+  assert.ok(stageHtml.includes('<button type="button" class="char-zoom-trigger" data-char-zoom="/api/character-lab/image/img_1"'));
 });
 
 test('reviewWorkspace expands table to full width without <aside> when no record is selected', () => {

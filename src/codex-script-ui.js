@@ -91,7 +91,7 @@ function scriptCharactersContent(t){
  if(t?.payload.channel!=='calm'||typeof characterLabList==='undefined')return '';
  const boundIds=new Set(t.payload.characterIds||[]);
  const list=characterLabList||[];
- return `<section class="script-chars-card" data-slot="script-characters"><div class="script-section-title"><h2>出场角色（AI虚构） <span class="mono">${boundIds.size}</span></h2><button type="button" class="quiet button-small" data-nav="characters">角色工坊 ↗</button></div>${list.length?`<div class="script-char-list">${list.map(c=>{const checked=boundIds.has(c.id),p=c.profile||{};return `<label class="check script-quick-ref"><input type="checkbox" data-quick-char="${esc(c.id)}" ${checked?'checked':''}><span><strong>${esc(c.name)}</strong><small>${esc([p.gender,p.age?p.age+'岁':'',p.region,c.cards?.length?c.cards.length+'版角色卡':'待生卡'].filter(Boolean).join(' · '))}</small></span></label>`;}).join('')}</div>`:`<p class="script-context-empty">在“角色工坊”创建 AI 虚构故事角色后，可在此一键绑定并自动注入分镜。</p>`}</section>`;
+ return `<section class="script-chars-card" data-slot="script-characters"><div class="script-section-title"><h2>出场角色（AI虚构） <span class="mono">${boundIds.size}</span></h2><button type="button" class="quiet button-small" data-nav="characters">角色工坊 ↗</button></div>${list.length?`<div class="script-char-list">${list.map(c=>{const checked=boundIds.has(c.id),p=c.profile||{},name=p.name||'未命名角色';return `<label class="check script-quick-ref"><input type="checkbox" data-quick-char="${esc(c.id)}" ${checked?'checked':''}><span><strong>${esc(name)}</strong><small>${esc([p.gender,p.age?String(p.age).replace(/岁$/,'')+'岁':'',p.region,c.card?.imageId?'已生成角色卡':'草稿'].filter(Boolean).join(' · '))}</small></span></label>`;}).join('')}</div>`:`<p class="script-context-empty">在“角色工坊”创建角色卡后，可在此一键绑定并自动注入分镜。</p>`}</section>`;
 }
 function scriptStructureContent(t){
  if(!['factory','calm'].includes(t?.payload?.channel)||typeof viralStructuresList==='undefined')return '';
@@ -140,14 +140,8 @@ document.addEventListener('change',async e=>{
  if(e.target.dataset.quickChar){
   const t=getTask();if(!t)return;const id=e.target.dataset.quickChar;
   t.payload.characterIds=[...(t.payload.characterIds||[])].filter(x=>x!==id);
-  if(e.target.checked){
-   t.payload.characterIds.push(id);
-   const charObj=typeof characterLabList!=='undefined'?characterLabList.find(c=>c.id===id):null;
-   if(charObj?.linkedReferenceId&&!(t.payload.referenceIds||[]).includes(charObj.linkedReferenceId)){
-    t.payload.referenceIds=[...(t.payload.referenceIds||[]),charObj.linkedReferenceId];
-   }
-  }
-  try{if(typeof saveItem==='function')await saveItem(t);if(typeof patchSlot==='function'){const cur=document.querySelector('[data-slot="script-characters"]');if(cur)cur.outerHTML=scriptCharactersContent(t);patchSlot('[data-slot="script-references"]',scriptReferencesContent(t));}}catch(err){toast(err.message);}
+  if(e.target.checked)t.payload.characterIds.push(id);
+  try{if(typeof saveItem==='function')await saveItem(t);if(typeof patchSlot==='function'){const cur=document.querySelector('[data-slot="script-characters"]');if(cur)cur.outerHTML=scriptCharactersContent(t);}}catch(err){toast(err.message);}
  }
  if(e.target.hasAttribute('data-quick-structure')){
   const t=getTask();if(!t)return;

@@ -22,6 +22,13 @@ export function findWorkBuddyEntry(local=process.env.LOCALAPPDATA||path.join(os.
 }
 export function findGeminiDesktopExecutable(local=process.env.LOCALAPPDATA||path.join(os.homedir(),'AppData/Local')){const p=path.join(local,'Google/Gemini/Gemini.exe');return fs.existsSync(p)?p:null;}
 export function geminiDesktopInstalled(local=process.env.LOCALAPPDATA||path.join(os.homedir(),'AppData/Local')){return !!findGeminiDesktopExecutable(local);}
+export function findDreaminaExecutable(){
+ const candidates=[process.env.JADE_DREAMINA_CLI,path.join(os.homedir(),'bin/dreamina.exe')];
+ for(const dir of (process.env.PATH||'').split(path.delimiter).filter(Boolean)){
+  candidates.push(path.join(dir,'dreamina.exe'),path.join(dir,'dreamina'));
+ }
+ return candidates.find(f=>f&&fs.existsSync(f)&&fs.statSync(f).isFile())||null;
+}
 export function topicEngines(){return ['codex','gemini','workbuddy'].map(id=>{const entry=findEngine(id),installed=!!entry;return {id,label:id==='workbuddy'&&!entry?.includes('app.asar.unpacked')?'WorkBuddy / CodeBuddy CLI':engineLabels[id],available:installed,status:installed?(id==='workbuddy'?(entry.includes('app.asar.unpacked')?'桌面内置入口 · 登录未连通':'官方CLI已安装 · 登录与额度在提交时验证'):'已检测到 · 登录与额度在提交时验证'):'未检测到本地程序'};});}
 export function scriptEngines(){return [{id:'claude-desktop',label:'Claude 桌面协作（手动复制／回填）',available:true,mode:'manual',status:'使用已登录的Claude桌面端；手动复制任务与回填结果'},...['codex','gemini','workbuddy'].map(id=>{const installed=!!findEngine(id);return {id,label:engineLabels[id],available:installed,status:installed?'已安装 · 登录与额度在提交时验证':'未检测到本地CLI'};})];}
 function parseWorkBuddyText(raw){

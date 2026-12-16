@@ -1,0 +1,15 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name", "gender", "age", "region", "height", "occupation", "hobbies", "personality"],
+  "properties": {
+    "name": { "type": "string" },
+    "gender": { "type": "string" },
+    "age": { "type": "string" },
+    "region": { "type": "string" },
+    "height": { "type": "string" },
+    "occupation": { "type": "string" },
+    "hobbies": { "type": "string" },
+    "personality": { "type": "string" }
+  }
+}

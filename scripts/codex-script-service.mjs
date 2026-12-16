@@ -20,10 +20,10 @@ function readBoundCharacters(dir,item){
  const ids=new Set(Array.isArray(item.payload.characterIds)?item.payload.characterIds:[]);
  if(!ids.size)return [];
  try{
-  const file=path.join(dir,'characters/index.json');
+  const file=path.join(dir,'character-lab','library.json');
   if(!fs.existsSync(file))return [];
   const data=JSON.parse(fs.readFileSync(file,'utf8'));
-  return (data.characters||[]).filter(c=>ids.has(c.id)).map(c=>({id:c.id,name:c.name,roleType:c.roleType,fictionalOnly:true,profile:c.profile,hasCardImage:Array.isArray(c.cards)&&c.cards.length>0}));
+  return (data.characters||[]).filter(c=>ids.has(c.id)).map(c=>({id:c.id,name:c.profile?.name||'未命名角色',fictionalOnly:true,profile:c.profile||{},notes:c.notes||'',hasCardImage:Boolean(c.card?.imageId)}));
  }catch{return [];}
 }
 function readBoundStructure(dir,item){

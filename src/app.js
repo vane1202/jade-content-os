@@ -75,6 +75,7 @@ async function initialize(){
  try{rows=(await api('items')).items;if(!rows.some(r=>r.id==='settings')){const record={id:'settings',kind:'settings',day:'',payload:settings()};await batch([record]);}if(view==='editor'&&selected){const t=getTask();if(t)day=t.day;}writeState('已保存');render();}catch(e){errorMessage=e.message;savedState='载入失败';render();}
 }
 const navGroups=[['home','今日总览',''],['inspiration','翡翠情报','策划'],['topics','选题池',''],['creation','脚本策划','制作'],['reference','素材准备',''],['characters','角色工坊',''],['production','制作排期',''],['grok','AI视频制作',''],['publishing','平台发布','运营'],['review','复盘反馈',''],['accounts','矩阵账号','系统'],['settings','工作台设置','']];
+function hasLocalCharacterLab(){return typeof characterLabPage==='function'&&typeof location!=='undefined'&&/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(location.origin||'');}
 function navBadges(){
  const promoted=new Set(tasks().map(t=>t.payload.inspirationSource?.id).filter(Boolean));
  const dayDrafts=tasks().filter(t=>t.day===day&&['待选题','脚本中'].includes(t.payload.status)).length;
@@ -91,7 +92,7 @@ function navBadges(){
 }
 function nav(){
  const counts=navBadges();
- return navGroups.map(([key,label,group])=>`${group?`<div class="studio-nav-label">${group}</div>`:''}<button data-nav="${key}" title="${label}" ${view===key||view==='editor'&&key==='creation'?'aria-current="page"':''} class="${view===key||view==='editor'&&key==='creation'?'active':''}">${icon(key)}<span class="nav-label">${label}</span><span class="count mono" ${counts[key]?'':'hidden'}>${counts[key]||''}</span></button>`).join('');
+ return navGroups.filter(([key])=>key!=='characters'||hasLocalCharacterLab()).map(([key,label,group])=>`${group?`<div class="studio-nav-label">${group}</div>`:''}<button data-nav="${key}" title="${label}" ${view===key||view==='editor'&&key==='creation'?'aria-current="page"':''} class="${view===key||view==='editor'&&key==='creation'?'active':''}">${icon(key)}<span class="nav-label">${label}</span><span class="count mono" ${counts[key]?'':'hidden'}>${counts[key]||''}</span></button>`).join('');
 }
 function renderShell(){
  if(shellMounted&&$('#viewStage'))return;
@@ -195,7 +196,7 @@ function renderView(){
  const stage=$('#viewStage');if(!stage)return;
  const viewChanged=!!lastRenderedView&&lastRenderedView!==view;
  lastRenderedView=view;
- let content=errorMessage?`<div class="page"><div class="error">${esc(errorMessage)}<div class="actions" style="margin-top:12px"><button data-action="reload">重试载入</button><button data-action="backup">导出当前草稿</button></div></div></div>`:view==='publishing'?publishingPage():view==='grok'?grokPage():view==='editor'?editor():view==='reference'?referencePage():view==='characters'?(typeof characterLabPage==='function'?characterLabPage():''):view==='inspiration'?inspirationPage():view==='accounts'?matrixAccountPage():view==='review'?reviewPage():view==='settings'?settingsPage():view==='production'?productionPage():view==='topics'||view==='creation'?taskPage():home();
+ let content=errorMessage?`<div class="page"><div class="error">${esc(errorMessage)}<div class="actions" style="margin-top:12px"><button data-action="reload">重试载入</button><button data-action="backup">导出当前草稿</button></div></div></div>`:view==='publishing'?publishingPage():view==='grok'?grokPage():view==='editor'?editor():view==='reference'?referencePage():view==='characters'?(hasLocalCharacterLab()?characterLabPage():'<section class="page"><header class="page-title"><div><div class="eyebrow">CHARACTER STUDIO</div><h1>角色工坊</h1></div></header><div class="note amber">角色工坊依赖本机 Codex CLI 与本地文件系统，仅在本地 Node 工作台（http://127.0.0.1:4318）启用。</div></section>'):view==='inspiration'?inspirationPage():view==='accounts'?matrixAccountPage():view==='review'?reviewPage():view==='settings'?settingsPage():view==='production'?productionPage():view==='topics'||view==='creation'?taskPage():home();
  stage.innerHTML=content;
  if(view==='grok'&&typeof restoreWebStudioDraft==='function')restoreWebStudioDraft();
  if(['creation','editor'].includes(view)){
@@ -363,13 +364,13 @@ function materialLibraryPage(){
 function materialLocationHtml(v){
  const raw=String(v||'').trim();
  if(!raw)return '文件位置待登记';
- if(/^\/api\/characters\/[^/]+\/media\//.test(raw))return '角色工坊生成图（已预览）';
+ if(/^\/api\/character-lab\/(image|assets\/(hair|outfit|shoe|pose)\/image)\//.test(raw))return '角色工坊生成图（已预览）';
  if(/^[a-zA-Z]:[\\/]|^\\\\|^\/(?!api\/)/.test(raw))return `<span>本机文件 / 目录（已登记）</span><details class="path-disclosure"><summary>查看本地路径</summary><code class="mono">${esc(raw)}</code></details>`;
  return safeLink(raw);
 }
 function materialDetail(r){
  const p=r.payload,links=materialLinks(r.id),target=tasks().find(t=>t.id===materialTargetId),targets=tasks().slice().sort((a,b)=>String(b.day||'').localeCompare(String(a.day||'')));
- const isCharCard=/^\/api\/characters\/[^/]+\/media\//.test(p.location||'');
+ const isCharCard=/^\/api\/character-lab\/(image|assets\/(hair|outfit|shoe|pose)\/image)\//.test(p.location||'');
  return `<header><div><span class="material-detail-kicker">素材详情</span><h2>${esc(toSimple(p.title))}</h2></div><button data-material-edit="${esc(r.id)}">编辑资料</button></header><div class="material-detail-body">${materialStatus(p.status)}${isCharCard?`<img class="material-card-preview" src="${esc(p.location)}" alt="${esc(toSimple(p.title))}" loading="lazy">`:''}<dl><dt>素材类型</dt><dd>${esc(p.type||'未分类')}</dd><dt>项目 / 材料编号</dt><dd>${esc(toSimple(p.project||'待登记'))}</dd><dt>来源 / 授权说明</dt><dd>${esc(toSimple(p.source||'待补充'))}</dd><dt>文件位置或网页</dt><dd class="material-location">${materialLocationHtml(p.location)}</dd></dl><details class="material-notes" ${p.notes?'open':''}><summary>说明 / 待核实信息</summary><p>${esc(toSimple(p.notes||'尚未填写说明。'))}</p></details><section class="material-linker"><h3>关联到选题</h3><label class="material-sr-only" for="material-target-task">选择关联选题</label><select id="material-target-task" data-material-target><option value="">请选择一条选题</option>${targets.map(t=>`<option value="${esc(t.id)}" ${t.id===materialTargetId?'selected':''}>${esc(t.day)} · ${esc(t.payload.title)}</option>`).join('')}</select><button class="wide" data-material-associate="${esc(r.id)}" ${!target||links.some(t=>t.id===target.id)?'disabled':''}>${target&&links.some(t=>t.id===target.id)?'已关联到该选题':'关联选题'}</button></section><section class="material-related"><h3>已关联内容 <span>${links.length}</span></h3>${links.map(t=>`<button data-open="${esc(t.id)}"><strong>${esc(toSimple(t.payload.title))}</strong><small>${esc(t.day)} · ${contentChannel(t.payload).short} · ${esc(t.payload.status)}</small></button>`).join('')||'<p>还没有关联内容。</p>'}</section><details class="material-management"><summary>记录管理</summary><p>移除后可在已移除记录中恢复。</p><button class="danger" data-reference-remove="${esc(r.id)}">移除记录</button></details></div>`;
 }
 function materialDemandItems(date){return tasks().filter(t=>t.day===date&&materialMatches(t)).map(t=>{let elapsed=0;return {task:t,needs:(t.payload.stages||[]).flatMap((s,i)=>{const start=elapsed;elapsed+=Number(s.seconds)||0;return s.material&&s.material.trim()&&s.material.trim()!=='无'?[{...s,index:i,start,end:elapsed}]:[]})};}).filter(t=>t.needs.length);}
