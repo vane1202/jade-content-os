@@ -288,12 +288,11 @@ function modal(html){
   d.dataset.restoreBound='1';
   d.addEventListener?.('close',()=>{const t=lastModalTrigger;lastModalTrigger=null;if(t&&t.isConnected!==false)t.focus?.();});
  }
- d.innerHTML=html;d.showModal();
+ d.innerHTML=html;if(!d.open)d.showModal();
 }
 function confirmDialog({title='请确认',body='',confirmLabel='确认',cancelLabel='取消',tone='danger'}={}){
  const d=$('#modal');
  if(!d||typeof d.showModal!=='function')return Promise.resolve(typeof confirm==='function'?confirm(body||title):true);
- if(d.open)d.close('cancel');
  return new Promise(resolve=>{
   let settled=false;
   const finish=ok=>{if(settled)return;settled=true;d.removeEventListener?.('click',onClick);d.removeEventListener?.('close',onClose);if(d.open)d.close(ok?'ok':'cancel');resolve(ok);};
@@ -301,16 +300,16 @@ function confirmDialog({title='请确认',body='',confirmLabel='确认',cancelLa
    if(e.target.closest?.('[data-confirm-ok]'))finish(true);
    else if(e.target.closest?.('[data-confirm-cancel]'))finish(false);
   };
-  const onClose=()=>finish(false);
-  lastModalTrigger=document.activeElement||null;
+  const onClose=()=>{if(d.open)return;finish(false);};
+  if(!d.open)lastModalTrigger=document.activeElement||null;
   if(!d.dataset?.restoreBound){
    d.dataset.restoreBound='1';
    d.addEventListener?.('close',()=>{const t=lastModalTrigger;lastModalTrigger=null;if(t&&t.isConnected!==false)t.focus?.();});
   }
   d.innerHTML=`<section class="confirm-dialog"><h2>${esc(title)}</h2><p>${esc(body)}</p><div class="modal-footer"><button type="button" data-confirm-cancel>${esc(cancelLabel)}</button><button type="button" class="${tone==='danger'?'danger':'primary'}" data-confirm-ok>${esc(confirmLabel)}</button></div></section>`;
   d.addEventListener?.('click',onClick);
-  d.addEventListener?.('close',onClose,{once:true});
-  d.showModal();
+  d.addEventListener?.('close',onClose);
+  if(!d.open)d.showModal();
   d.querySelector?.('[data-confirm-cancel]')?.focus?.();
  });
 }
