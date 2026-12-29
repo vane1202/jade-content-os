@@ -63,6 +63,7 @@ const adStudioState = {
   charactersLoading: false,
   charactersLoaded: false,
   characters: [],
+  characterRenders: [],
   settingsLoading: false,
   settingsLoaded: false,
   settingsSaving: false,
@@ -473,7 +474,9 @@ async function adLoadCharacters({ force = false } = {}) {
   try {
     const data = await adApi('/characters');
     const items = Array.isArray(data?.characters) ? data.characters : (Array.isArray(data) ? data : []);
+    const renders = Array.isArray(data?.renders) ? data.renders : [];
     adStudioState.characters = items;
+    adStudioState.characterRenders = renders;
     adStudioState.charactersLoaded = true;
   } catch {
     if (typeof characterLabList !== 'undefined' && Array.isArray(characterLabList) && characterLabList.length) {
@@ -486,6 +489,7 @@ async function adLoadCharacters({ force = false } = {}) {
     } else {
       adStudioState.characters = [];
     }
+    adStudioState.characterRenders = [];
   } finally {
     adStudioState.charactersLoading = false;
   }
@@ -1071,6 +1075,7 @@ async function adOpenWizard({ cloneFrom = '' } = {}) {
     cta: '',
     fullScript: '',
     selectedCharacterIds: [],
+    selectedRenderIds: [],
     selectedRefKeys: [],
     selectedMaterialIds: [],
     selectedReuseClips: [],
@@ -1261,6 +1266,25 @@ function adWizardViewHtml() {
           }).join('')}</div>`
         : '<div class="ad-studio-subtitle">角色工坊暂无可用角色（可直接使用下方大圆 V2 参考图）。</div>'}
     </div>
+    ${adStudioState.characterRenders.length
+      ? `<div>
+          <div class="ad-studio-asset-section-title"><h3>角色工坊 · 角色图资产</h3><span class="ad-studio-badge is-jade">${adStudioState.characterRenders.length} 张</span></div>
+          <div class="ad-studio-asset-grid">${adStudioState.characterRenders.map(r => {
+            const sel = (w.selectedRenderIds || []).includes(r.id);
+            const imgUrl = adMediaUrl(r.url || (r.imageId ? `/api/character-lab/image/${encodeURIComponent(r.imageId)}` : ''));
+            const originTag = r.origin === 'uploaded' ? '本地上传' : 'AI生成';
+            return `<label class="ad-studio-asset-card ${sel ? 'is-selected' : ''}" style="cursor:pointer">
+              <div class="ad-studio-media-frame is-square ${imgUrl ? '' : 'is-empty'}">
+                ${imgUrl ? `<img src="${adEsc(imgUrl)}" alt="${adEsc(r.title || r.id)}" loading="lazy">` : '<div class="ad-studio-media-placeholder">无图</div>'}
+              </div>
+              <div class="ad-studio-asset-meta">
+                <div class="ad-studio-check-row"><input type="checkbox" data-ad-wiz-render="${adEsc(r.id)}" ${sel ? 'checked' : ''}><span class="ad-studio-asset-name">${adEsc(r.title || r.characterName || r.id)}</span></div>
+                <span class="ad-studio-badge">${originTag}${r.characterName && r.characterName !== r.title ? ' · ' + adEsc(r.characterName) : ''}</span>
+              </div>
+            </label>`;
+          }).join('')}</div>
+        </div>`
+      : ''}
     <div>
       <div class="ad-studio-asset-section-title"><h3>已有大圆 V2 参考图</h3><span class="ad-studio-badge">${charRefs.length} 张</span></div>
       <div class="ad-studio-asset-grid">
@@ -1375,7 +1399,7 @@ function adWizardViewHtml() {
         <h3>缺失提示 / 风险检查</h3>
         <ul class="ad-studio-list">
           <li>缺失提示词镜头：${pf.missingPrompts} 个</li>
-          <li>已选角色工坊人物：${w.selectedCharacterIds.length} 个</li>
+          <li>已选角色工坊人物：${w.selectedCharacterIds.length} 个${(w.selectedRenderIds || []).length ? ` · 角色图资产 ${(w.selectedRenderIds || []).length} 张` : ''}</li>
           <li>已选大圆 V2 参考图：${w.selectedRefKeys.length} 张</li>
         </ul>
       </section>
@@ -2327,16 +2351,28 @@ async function adSubmitWizard(mode) {
   try {
     const res = await adApi('/campaigns', 'POST', payload);
     const createdId = res?.campaign?.campaign_id || res?.campaign_id || cid;
-    if (mode !== 'draft' && w.selectedCharacterIds.length) {
+    if (mode !== 'draft' && (w.selectedCharacterIds.length || (w.selectedRenderIds || []).length)) {
       for (const chId of w.selectedCharacterIds) {
         const ch = adStudioState.characters.find(x => x.id === chId);
-        const imgId = ch?.referenceImageIds?.[0];
+        const imgId = ch?.referenceImageIds?.[0] || ch?.renderUrls?.[0]?.imageId || ch?.cardImageId;
         if (imgId) {
           try {
             await adApi(`/campaigns/${encodeURIComponent(createdId)}/refs/import`, 'POST', {
               characterId: chId,
               imageId: imgId,
               refKey: `char_${adSafeSlug(chId)}`,
+            });
+          } catch {}
+        }
+      }
+      for (const rid of (w.selectedRenderIds || [])) {
+        const render = adStudioState.characterRenders.find(x => x.id === rid);
+        if (render?.imageId) {
+          try {
+            await adApi(`/campaigns/${encodeURIComponent(createdId)}/refs/import`, 'POST', {
+              characterId: render.characterId || '',
+              imageId: render.imageId,
+              refKey: `render_${adSafeSlug(render.id)}`,
             });
           } catch {}
         }
@@ -2719,6 +2755,13 @@ document.addEventListener('change', async e => {
     const set = new Set(adStudioState.wizard.selectedCharacterIds);
     if (el.checked) set.add(id); else set.delete(id);
     adStudioState.wizard.selectedCharacterIds = [...set];
+    return;
+  }
+  if (el.dataset?.adWizRender && adStudioState.wizard) {
+    const id = el.dataset.adWizRender;
+    const set = new Set(adStudioState.wizard.selectedRenderIds || []);
+    if (el.checked) set.add(id); else set.delete(id);
+    adStudioState.wizard.selectedRenderIds = [...set];
     return;
   }
   if (el.dataset?.adWizRef && adStudioState.wizard) {

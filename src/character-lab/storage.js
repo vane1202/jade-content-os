@@ -211,6 +211,9 @@ export function normalizeRender(raw) {
       ? raw.id
       : 'render_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8),
     imageId: raw.imageId,
+    origin: raw.origin === 'uploaded' ? 'uploaded' : 'generated',
+    title: text(raw.title, 120).trim(),
+    originalFileName: text(raw.originalFileName, 200).trim(),
     prompt: text(raw.prompt, 8000),
     characterId: typeof raw.characterId === 'string' && ID_PATTERN.test(raw.characterId) ? raw.characterId : null,
     characterName: text(raw.characterName, 120).trim(),

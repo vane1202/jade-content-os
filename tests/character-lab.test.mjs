@@ -25,6 +25,7 @@ import {
   MAX_REFERENCE_IMAGES,
   normalizeCharacter,
   normalizeCharacterCard,
+  normalizeRender,
   readReferenceImageIds,
 } from '../src/character-lab/storage.js';
 import { migrateLegacyCharacterLab } from '../scripts/migrate-character-lab.mjs';
@@ -630,4 +631,134 @@ test('character-lab client UI exposes status filter, compact list toggle, 3 card
   assert.ok(modalHtml.includes('data-char-zoom-toggle'));
   assert.ok(modalHtml.includes('data-char-zoom-toggle-btn'));
   assert.ok(modalHtml.includes('查看原图'));
+});
+
+test('normalizeRender and character-lab library persist directly uploaded finished renders alongside generated renders', async () => {
+  const uploaded = normalizeRender({
+    id: 'render_up_1',
+    imageId: 'img_up_1',
+    origin: 'uploaded',
+    title: '宋栖茶室精修成品',
+    originalFileName: 'songqi-tea.png',
+    prompt: '',
+    characterId: 'char_1',
+    characterName: '宋栖',
+    sourceType: 'character',
+    notes: '商业成片，免生成直接入库',
+    width: 1080,
+    height: 1920,
+  });
+  assert.equal(uploaded.origin, 'uploaded');
+  assert.equal(uploaded.title, '宋栖茶室精修成品');
+  assert.equal(uploaded.originalFileName, 'songqi-tea.png');
+  assert.equal(uploaded.prompt, '');
+  assert.equal(uploaded.width, 1080);
+  assert.equal(uploaded.height, 1920);
+
+  const legacy = normalizeRender({
+    id: 'render_gen_1',
+    imageId: 'img_gen_1',
+    prompt: 'legacy generated prompt',
+  });
+  assert.equal(legacy.origin, 'generated');
+  assert.equal(legacy.title, '');
+  assert.equal(legacy.originalFileName, '');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'char-lab-direct-render-'));
+  try {
+    const lab = createCharacterLab({ config: { libraryDir: tmpDir }, env: {}, configFilePath: '' });
+    assert.equal(lab.settings.libraryDir, path.resolve(tmpDir));
+    const putImg = await invokeRouter(lab.handleRequest, 'PUT', '/api/character-lab/image/img_up_1', {
+      headers: { 'content-type': 'image/png' },
+      body: TINY_PNG_BYTES,
+    });
+    assert.equal(putImg.status, 200);
+
+    const saveLib = await invokeRouter(lab.handleRequest, 'PUT', '/api/character-lab/library', {
+      headers: { 'content-type': 'application/json' },
+      body: {
+        schemaVersion: 3,
+        characters: [],
+        renders: [uploaded, legacy],
+      },
+    });
+    assert.equal(saveLib.status, 200);
+
+    const readLib = await invokeRouter(lab.handleRequest, 'GET', '/api/character-lab/library');
+    assert.equal(readLib.status, 200);
+    const data = readLib.json();
+    assert.equal(data.renders.length, 2);
+    assert.equal(data.renders[0].origin, 'uploaded');
+    assert.equal(data.renders[0].title, '宋栖茶室精修成品');
+    assert.equal(data.renders[1].origin, 'generated');
+
+    const getImg = await invokeRouter(lab.handleRequest, 'GET', '/api/character-lab/image/img_up_1');
+    assert.equal(getImg.status, 200);
+    assert.equal(getImg.headers['content-type'], 'image/png');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('character-lab client UI supports direct finished-image upload mode, full asset listing (>8), origin filters, and edit modal', () => {
+  let modalHtml = '';
+  const ctx = {
+    query: '',
+    rows: [],
+    esc: s => String(s ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;'),
+    toSimple: s => String(s ?? ''),
+    tasks: () => [],
+    api: async () => ({}),
+    modal: html => { modalHtml = html; },
+    confirm: () => true,
+    document: { addEventListener() {}, querySelector: () => null },
+    window: { addEventListener() {} },
+    setInterval() {},
+    setTimeout,
+    clearTimeout,
+    queueMicrotask() {},
+  };
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync(new URL('../src/character-lab/prompts.js', import.meta.url), 'utf8').replaceAll('export ', ''), ctx);
+  vm.runInContext(fs.readFileSync(new URL('../src/character-lab/client.js', import.meta.url), 'utf8'), ctx);
+
+  vm.runInContext(`
+    characterLabList = [
+      { id: 'c1', profile: { name: '宋栖' }, referenceImageIds: ['img_r1'], card: null, updatedAt: '2026-12-10T00:00:00Z' }
+    ];
+    charRenderPanelMode = 'upload';
+    charLabRenders = Array.from({ length: 10 }, (_, idx) => ({
+      id: 'render_' + idx,
+      imageId: 'img_' + idx,
+      origin: idx < 3 ? 'uploaded' : 'generated',
+      title: idx < 3 ? ('成品图_' + idx) : ('生成图_' + idx),
+      originalFileName: idx < 3 ? ('finished_' + idx + '.png') : '',
+      characterId: idx === 0 ? 'c1' : null,
+      characterName: idx === 0 ? '宋栖' : '',
+      notes: idx === 0 ? '精修定妆' : '',
+      width: 1080,
+      height: 1920,
+      createdAt: '2026-12-29T00:00:00Z',
+    }));
+  `, ctx);
+
+  const uploadModeHtml = ctx.charRenderPanelHtml();
+  assert.ok(uploadModeHtml.includes('data-char-render-panel-mode="upload"'));
+  assert.ok(uploadModeHtml.includes('data-char-render-direct-upload'));
+  assert.ok(uploadModeHtml.includes('data-char-drop="render-direct"'));
+  assert.ok(uploadModeHtml.includes('data-char-render-quick-upload'));
+  assert.ok(uploadModeHtml.includes('角色图资产'));
+  assert.ok(uploadModeHtml.includes('本地上传'));
+  // Ensure all 10 assets render (not truncated to maxRecentRenders=8)
+  assert.ok(uploadModeHtml.includes('data-char-render-select="render_9"'));
+
+  vm.runInContext("charRenderFilterOrigin = 'uploaded';", ctx);
+  const filteredHtml = ctx.charRenderPanelHtml();
+  assert.ok(filteredHtml.includes('data-char-render-select="render_0"'));
+  assert.equal(filteredHtml.includes('data-char-render-select="render_5"'), false);
+
+  ctx.charOpenRenderEditModal('render_0');
+  assert.ok(modalHtml.includes('编辑角色图资产'));
+  assert.ok(modalHtml.includes('data-char-render-edit-save="render_0"'));
+  assert.ok(modalHtml.includes('成品图_0'));
 });

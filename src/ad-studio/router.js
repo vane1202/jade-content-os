@@ -332,15 +332,31 @@ export function createAdStudioRouter({
 
       if (req.method === 'GET' && sub === '/characters') {
         if (!characterLab?.storage?.readLibrary) {
-          sendJson(res, 200, { available: false, characters: [] });
+          sendJson(res, 200, { available: false, characters: [], renders: [] });
           return true;
         }
         const lib = await characterLab.storage.readLibrary();
+        const renders = (Array.isArray(lib?.renders) ? lib.renders : [])
+          .filter(r => r && CHAR_ID_RE.test(String(r.imageId || '')))
+          .map(r => ({
+            id: r.id,
+            imageId: r.imageId,
+            url: `/api/character-lab/image/${encodeURIComponent(r.imageId)}`,
+            origin: r.origin === 'uploaded' ? 'uploaded' : 'generated',
+            title: r.title || r.characterName || r.originalFileName || r.id,
+            characterId: r.characterId || null,
+            characterName: r.characterName || '',
+            notes: r.notes || '',
+            width: Number.isFinite(r.width) ? r.width : 0,
+            height: Number.isFinite(r.height) ? r.height : 0,
+            createdAt: r.createdAt || null,
+          }));
         const characters = (Array.isArray(lib?.characters) ? lib.characters : []).map(ch => {
           const refIds = Array.isArray(ch.referenceImageIds)
             ? ch.referenceImageIds.filter(id => CHAR_ID_RE.test(String(id || '')))
             : (ch.referenceImageId && CHAR_ID_RE.test(String(ch.referenceImageId)) ? [ch.referenceImageId] : []);
           const cardId = ch.card?.imageId && CHAR_ID_RE.test(String(ch.card.imageId)) ? ch.card.imageId : null;
+          const charRenders = renders.filter(r => r.characterId === ch.id);
           return {
             id: ch.id,
             name: ch.profile?.name || ch.id,
@@ -354,10 +370,17 @@ export function createAdStudioRouter({
               imageId: id,
               url: `/api/character-lab/image/${encodeURIComponent(id)}`,
             })),
+            renderUrls: charRenders.map(r => ({
+              id: r.id,
+              imageId: r.imageId,
+              url: r.url,
+              title: r.title,
+              origin: r.origin,
+            })),
             updatedAt: ch.updatedAt || null,
           };
         });
-        sendJson(res, 200, { available: true, characters });
+        sendJson(res, 200, { available: true, characters, renders });
         return true;
       }
 

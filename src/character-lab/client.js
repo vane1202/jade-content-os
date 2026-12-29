@@ -62,7 +62,8 @@ let charAssetGenErrors = {};
 let charAssetGeneratingAll = false;
 let charAssetFilter = 'all';
 
-// 角色图生成状态
+// 角色图生成与成品图资产状态
+let charRenderPanelMode = 'generate'; // 'generate' | 'upload'
 let charRenderSourceMode = 'character'; // 'character' | 'upload'
 let charRenderCharacterId = '';
 let charRenderUploadId = '';
@@ -71,6 +72,12 @@ let charRenderSelected = { hair: '', outfit: '', shoe: '', pose: '' };
 let charRenderNotes = '';
 let charRenderGenerating = false;
 let charRenderUploading = false;
+let charRenderDirectUploading = false;
+let charRenderDirectCharId = '';
+let charRenderDirectTitle = '';
+let charRenderDirectNotes = '';
+let charRenderFilterOrigin = 'all'; // 'all' | 'uploaded' | 'generated'
+let charRenderFilterCharId = '';
 let charRenderActiveId = '';
 
 function charEsc(value) {
@@ -216,7 +223,16 @@ function charNormalizeStore(raw) {
       updatedAt: typeof item?.updatedAt === 'string' ? item.updatedAt : charNow(),
     };
   });
-  const renders = Array.isArray(raw?.renders) ? raw.renders.filter(r => r && typeof r.imageId === 'string') : [];
+  const renders = Array.isArray(raw?.renders)
+    ? raw.renders
+        .filter(r => r && typeof r.imageId === 'string')
+        .map(r => ({
+          ...r,
+          origin: r.origin === 'uploaded' ? 'uploaded' : 'generated',
+          title: typeof r.title === 'string' ? r.title : '',
+          originalFileName: typeof r.originalFileName === 'string' ? r.originalFileName : '',
+        }))
+    : [];
   return { characters, renders };
 }
 
@@ -636,7 +652,7 @@ function characterLabPage() {
   const headingDesc = charLabTab === 'assets'
     ? '从参考图解析发型、服装、鞋履和姿势，生成白底素材图入库；服装自带鞋履，鞋履可单独生成替换。'
     : charLabTab === 'render'
-      ? '选角色卡或上传图片，搭配素材与场景描述，生成 3:4 单人角色图。'
+      ? '支持 AI 生成 3:4 单人角色图，或直接上传本地成品图作为角色图资产入库。'
       : isEditor
         ? `第 ${charLabStep} 步 · ${charLabStep === 1 ? '设置参考图' : '基本信息与生成'}`
         : '管理角色列表与 4:3 初始角色卡。';
@@ -1124,141 +1140,320 @@ function charOpenAssetDetailModal(type, id) {
   );
 }
 
+function charStripImageExt(name) {
+  return String(name || '').trim().replace(/\.(png|jpe?g|webp)$/i, '').trim();
+}
+
+function charRenderOrigin(r) {
+  return r?.origin === 'uploaded' ? 'uploaded' : 'generated';
+}
+
+function charRenderOriginLabel(r) {
+  return charRenderOrigin(r) === 'uploaded' ? '本地上传' : 'AI生成';
+}
+
+function charRenderDisplayName(r) {
+  if (!r) return '';
+  return (r.title || '').trim()
+    || (r.characterName || '').trim()
+    || charStripImageExt(r.originalFileName)
+    || (charRenderOrigin(r) === 'uploaded' ? '本地成品图' : '原创角色');
+}
+
+function charRenderDimsText(r) {
+  return r && Number(r.width) > 0 && Number(r.height) > 0 ? `${r.width}×${r.height}` : '';
+}
+
+function charRenderCaptionText(r) {
+  if (!r) return '';
+  const parts = [charRenderDisplayName(r)];
+  if (r.characterName && r.title && r.characterName !== r.title) parts.push('角色：' + r.characterName);
+  const dims = charRenderDimsText(r);
+  if (dims) parts.push(dims);
+  if (r.createdAt) parts.push(charFormatTime(r.createdAt));
+  return parts.join(' · ');
+}
+
+async function charReadImageDimensions(fileOrBlob) {
+  let width = 0;
+  let height = 0;
+  try {
+    const bmp = await createImageBitmap(fileOrBlob);
+    width = bmp.width;
+    height = bmp.height;
+    bmp.close();
+  } catch {}
+  return { width, height };
+}
+
+function charOpenRenderEditModal(renderId) {
+  const target = charLabRenders.find(r => r.id === renderId);
+  if (!target || typeof modal !== 'function') return;
+  const sortedChars = charSortedList();
+  const originLabel = charRenderOriginLabel(target);
+  const dims = charRenderDimsText(target);
+  modal(
+    `<div class="modal-head"><h3>编辑角色图资产</h3></div>`
+    + `<div class="char-render-edit-body">`
+    + `<div class="char-render-edit-preview"><img src="${charEsc(charImageUrl(target.imageId))}" alt="${charEsc(charRenderDisplayName(target))}"><div class="caption">${charEsc(originLabel)}${dims ? ' · ' + charEsc(dims) : ''}${target.originalFileName ? ' · ' + charEsc(target.originalFileName) : ''}</div></div>`
+    + `<div class="char-render-edit-form">`
+    + `<div class="field"><label for="char-render-edit-title">名称 / 标签</label><input id="char-render-edit-title" type="text" maxlength="120" value="${charEsc(target.title || '')}" placeholder="${charEsc(target.characterName || charStripImageExt(target.originalFileName) || '输入名称或标签')}"></div>`
+    + `<div class="field"><label for="char-render-edit-char">关联角色（可选）</label><select id="char-render-edit-char"><option value="">不关联角色（独立资产）</option>${sortedChars.map(c => `<option value="${charEsc(c.id)}" ${target.characterId === c.id ? 'selected' : ''}>${charEsc(c.profile?.name || '未命名角色')}</option>`).join('')}</select></div>`
+    + `<div class="field"><label for="char-render-edit-notes">备注说明</label><textarea id="char-render-edit-notes" rows="3" placeholder="记录用途、服装、场景或授权信息">${charEsc(target.notes || '')}</textarea></div>`
+    + `</div></div>`
+    + `<div class="modal-footer">`
+    + `<button type="button" class="primary" data-char-render-edit-save="${charEsc(target.id)}">保存修改</button>`
+    + `<button type="button" data-action="close-modal">取消</button>`
+    + `</div>`
+  );
+}
+
 function charRenderPanelHtml() {
-  const charsWithImg = charSortedList().filter(c => c.card?.imageId || charReferenceIds(c).length > 0);
+  const sortedChars = charSortedList();
+  const charsWithImg = sortedChars.filter(c => c.card?.imageId || charReferenceIds(c).length > 0);
   const chosenChar = charsWithImg.find(c => c.id === charRenderCharacterId) || null;
   const referenceId = chosenChar ? (chosenChar.card?.imageId || charReferenceIds(chosenChar)[0] || '') : charRenderUploadId;
-  const refLabel = chosenChar ? ('角色卡 · ' + (chosenChar.profile?.name || '未命名')) : charRenderUploadId ? '上传图片' : '未选择（自由生成）';
+  const refLabel = chosenChar ? ('角色卡 · ' + (chosenChar.profile?.name || '未命名')) : charRenderUploadId ? '上传参考图' : '未选择（自由生成）';
+  const directChar = sortedChars.find(c => c.id === charRenderDirectCharId) || null;
   const types = typeof ASSET_TYPES !== 'undefined' ? ASSET_TYPES : [];
   const selectedEntries = Object.fromEntries(types.map(t => [t.key, charFindAssetItem(t.key, charRenderSelected[t.key])]));
   const selectedCount = Object.values(selectedEntries).filter(Boolean).length;
-  const activeRender = charLabRenders.find(r => r.id === charRenderActiveId) || charLabRenders[0] || null;
+  const uploadedCount = charLabRenders.filter(r => charRenderOrigin(r) === 'uploaded').length;
+  const generatedCount = charLabRenders.length - uploadedCount;
+  const filteredRenders = charLabRenders.filter(r => {
+    if (charRenderFilterOrigin !== 'all' && charRenderOrigin(r) !== charRenderFilterOrigin) return false;
+    if (charRenderFilterCharId === '__none__') return !r.characterId;
+    if (charRenderFilterCharId && r.characterId !== charRenderFilterCharId) return false;
+    return true;
+  });
+  const activeRender = charLabRenders.find(r => r.id === charRenderActiveId) || filteredRenders[0] || charLabRenders[0] || null;
   const activeUrl = activeRender ? charImageUrl(activeRender.imageId) : '';
-  const busy = charRenderGenerating || charRenderUploading;
+  const activeOrigin = activeRender ? charRenderOrigin(activeRender) : '';
+  const busy = charRenderGenerating || charRenderUploading || charRenderDirectUploading;
 
   return `<div class="char-workspace-grid">
     <div class="char-left-col">
-      <section class="panel">
-        <div class="char-card-head">
-          <div>
-            <h3>角色参考 <span class="badge gray">可选</span></h3>
-            <p>选角色卡或上传图片；不选也可以直接生成原创角色。</p>
-          </div>
-        </div>
-        <div class="char-mode-tabs" role="group" aria-label="角色参考来源">
-          <button type="button" class="char-mode-tab ${charRenderSourceMode === 'character' ? 'is-active' : ''}" data-char-render-mode="character" ${charRenderGenerating ? 'disabled' : ''}>选择角色卡</button>
-          <button type="button" class="char-mode-tab ${charRenderSourceMode === 'upload' ? 'is-active' : ''}" data-char-render-mode="upload" ${charRenderGenerating ? 'disabled' : ''}>上传图片</button>
-        </div>
-        ${charRenderSourceMode === 'character'
-          ? (charsWithImg.length
-              ? `<div class="char-source-chars">${charsWithImg.map(c => {
-                  const img = charImageUrl(c.card?.imageId || charReferenceIds(c)[0]);
-                  const nm = c.profile?.name || '未命名';
-                  return `<button type="button" class="char-source-char ${charRenderCharacterId === c.id ? 'is-active' : ''}" data-char-render-pick-char="${charEsc(c.id)}" ${charRenderGenerating ? 'disabled' : ''}><img src="${charEsc(img)}" alt="${charEsc(nm)}" loading="lazy"><span>${charEsc(nm)}</span></button>`;
-                }).join('')}</div>`
-              : `<p class="caption">角色库还没有可用图片，可切换「上传图片」或只填写下方的素材与场景。</p>`)
-          : (charRenderUploadId
-              ? `<div class="char-asset-ref-preview">
-                  <button type="button" class="char-zoom-trigger" data-char-zoom="${charEsc(charImageUrl(charRenderUploadId))}" data-char-zoom-title="角色图参考"><img src="${charEsc(charImageUrl(charRenderUploadId))}" alt="上传参考"></button>
-                  <div class="char-asset-ref-bar">
-                    <button type="button" class="quiet button-small" data-char-render-upload ${busy ? 'disabled' : ''}>更换</button>
-                    <button type="button" class="danger quiet button-small" data-char-render-clear-ref ${busy ? 'disabled' : ''}>移除</button>
-                  </div>
-                </div>`
-              : `<button type="button" class="char-drop-zone" data-char-render-upload data-char-drop="render-ref" ${busy ? 'disabled' : ''}>
-                  <strong>${charRenderUploading ? '上传中…' : '上传参考图片'}</strong>
-                  <span>拖入、Ctrl+V 粘贴或点击选择</span>
-                  <small class="mono">PNG / JPG / WebP · ${charFormatBytes(charLabSettings.maxUploadBytes)} 内</small>
-                </button>`)}
-        <input type="file" accept="image/png,image/jpeg,image/webp" data-char-render-file hidden>
-        <div class="char-render-current-ref">
-          <span class="caption">当前参考：<strong>${charEsc(refLabel)}</strong></span>
-          ${(referenceId || charRenderUploadId) ? `<button type="button" class="quiet button-small" data-char-render-clear-ref ${charRenderGenerating ? 'disabled' : ''}>清除参考</button>` : ''}
+      <section class="panel char-render-mode-panel">
+        <div class="char-mode-tabs" role="group" aria-label="角色图入库方式">
+          <button type="button" class="char-mode-tab ${charRenderPanelMode === 'generate' ? 'is-active' : ''}" data-char-render-panel-mode="generate" ${charRenderGenerating ? 'disabled' : ''}>AI 生成角色图</button>
+          <button type="button" class="char-mode-tab ${charRenderPanelMode === 'upload' ? 'is-active' : ''}" data-char-render-panel-mode="upload" ${charRenderGenerating ? 'disabled' : ''}>上传成品图（直接入库）</button>
         </div>
       </section>
 
-      <section class="panel">
-        <div class="char-card-head">
-          <div>
-            <h3>素材搭配 <span class="badge gray">${selectedCount ? '已选 ' + selectedCount : '可选'}</span></h3>
-            <p>发型 / 服装 / 鞋履 / 姿势各选一个，选中的素材图会随角色参考图一起作为图片附件发送；服装自带鞋履，默认不选鞋。</p>
-          </div>
-        </div>
-        ${selectedCount ? `<div class="char-render-selected-chips" aria-label="已选素材">
-          ${types.map(t => {
-            const picked = selectedEntries[t.key];
-            if (!picked) return '';
-            return `<button type="button" class="char-render-chip" data-char-render-clear-asset="${t.key}" ${charRenderGenerating ? 'disabled' : ''} title="点击取消选中">${charEsc(t.label)}：${charEsc(picked.name || t.label)} <span aria-hidden="true">×</span></button>`;
-          }).join('')}
-        </div>` : ''}
-        <div class="char-mode-tabs" role="group" aria-label="素材类别切换">
-          ${types.map(t => {
-            const count = (charAssetData?.[t.key]?.items || []).length;
-            const hasPicked = Boolean(selectedEntries[t.key]);
-            const isActive = charRenderAssetTab === t.key;
-            return `<button type="button" class="char-mode-tab ${isActive ? 'is-active' : ''}" data-char-render-asset-tab="${t.key}" aria-pressed="${isActive}" ${charRenderGenerating ? 'disabled' : ''}>${hasPicked ? '<span class="char-render-tab-dot" aria-hidden="true"></span>' : ''}${charEsc(t.label)} <span class="mono">${count}</span></button>`;
-          }).join('')}
-        </div>
-        ${(() => {
-          const activeType = types.find(t => t.key === charRenderAssetTab) || types[0];
-          if (!activeType) return '';
-          const list = charAssetData?.[activeType.key]?.items || [];
-          const picked = selectedEntries[activeType.key];
-          return `<div class="char-asset-pick-group">
-            <div class="char-asset-pick-head">
-              <strong>${charEsc(activeType.label)}（${list.length}）</strong>
-              ${picked ? `<button type="button" class="quiet button-small" data-char-render-clear-asset="${activeType.key}" ${charRenderGenerating ? 'disabled' : ''}>清除（${charEsc(picked.name || activeType.label)}）</button>` : '<span class="caption">每类最多显示两行，更多可滚动</span>'}
+      ${charRenderPanelMode === 'upload'
+        ? `<section class="panel">
+            <div class="char-card-head">
+              <div>
+                <h3>直接上传成品图 <span class="badge jade">免生成</span></h3>
+                <p>本地已做好的角色图无需再次生成，支持单张或批量上传，任意比例直接作为角色图资产入库。</p>
+              </div>
             </div>
-            ${list.length
-              ? `<div class="char-asset-strip">${list.map(item => `<button type="button" class="char-pick-item ${charRenderSelected[activeType.key] === item.id ? 'is-active' : ''}" data-char-render-pick-asset="${activeType.key}:${charEsc(item.id)}" ${charRenderGenerating ? 'disabled' : ''} title="${charEsc(item.name || activeType.label)}"><img src="${charEsc(charAssetMediaUrl(activeType.key, item, Boolean(item.thumb)))}" alt="${charEsc(item.name || activeType.label)}" loading="lazy"><span>${charEsc(item.name || '未命名')}</span></button>`).join('')}</div>`
-              : `<p class="caption">暂无${charEsc(activeType.label)}素材，可先前往「素材库」解析入库。</p>`}
-          </div>`;
-        })()}
-      </section>
+            <button type="button" class="char-drop-zone" data-char-render-direct-upload data-char-drop="render-direct" ${busy ? 'disabled' : ''}>
+              <strong>${charRenderDirectUploading ? '正在上传入库…' : '选择或拖入本地成品图'}</strong>
+              <span>支持多选批量拖入、Ctrl+V 粘贴或点击选择</span>
+              <small class="mono">PNG / JPG / WebP · 单张 ${charFormatBytes(charLabSettings.maxUploadBytes)} 内 · 任意比例</small>
+            </button>
+            <input type="file" multiple accept="image/png,image/jpeg,image/webp" data-char-render-direct-file hidden>
+          </section>
 
-      <section class="panel">
-        <div class="field">
-          <label for="char-render-notes">场景、光线与补充说明（选填）</label>
-          <textarea id="char-render-notes" rows="3" data-char-render-notes placeholder="例如：傍晚茶室窗边自然光，手持素色茶杯，表情温和放松。" ${charRenderGenerating ? 'disabled' : ''}>${charEsc(charRenderNotes)}</textarea>
-        </div>
-        <button type="button" class="primary wide" style="margin-top:12px" data-char-render-generate ${busy ? 'disabled' : ''}>${charRenderGenerating ? 'Codex 正在生成角色图…' : '生成 3:4 角色图'}</button>
-      </section>
+          <section class="panel">
+            <div class="char-card-head">
+              <div>
+                <h3>资产归属与信息 <span class="badge gray">可选</span></h3>
+                <p>可先选定归属角色或填写备注，随后批量上传的成品图都会自动带上这些信息。</p>
+              </div>
+            </div>
+            ${sortedChars.length
+              ? `<div class="char-source-chars">${sortedChars.map(c => {
+                  const imgId = c.card?.imageId || charReferenceIds(c)[0] || '';
+                  const img = imgId ? charImageUrl(imgId) : '';
+                  const nm = c.profile?.name || '未命名';
+                  return `<button type="button" class="char-source-char ${charRenderDirectCharId === c.id ? 'is-active' : ''}" data-char-render-direct-char="${charEsc(c.id)}" ${busy ? 'disabled' : ''}>${img ? `<img src="${charEsc(img)}" alt="${charEsc(nm)}" loading="lazy">` : `<span class="char-source-char-blank" aria-hidden="true">${charEsc(nm.slice(0, 1))}</span>`}<span>${charEsc(nm)}</span></button>`;
+                }).join('')}</div>`
+              : `<p class="caption">暂无角色卡，可直接作为独立角色图资产上传，后续随时可编辑归属。</p>`}
+            <div class="char-render-current-ref">
+              <span class="caption">归属角色：<strong>${charEsc(directChar ? (directChar.profile?.name || '未命名') : '不关联（独立角色图）')}</strong></span>
+              ${directChar ? `<button type="button" class="quiet button-small" data-char-render-direct-clear-char ${busy ? 'disabled' : ''}>清除归属</button>` : ''}
+            </div>
+            <div class="field" style="margin-top:12px">
+              <label for="char-render-direct-title">名称 / 标签（选填）</label>
+              <input id="char-render-direct-title" type="text" maxlength="120" data-char-render-direct-title value="${charEsc(charRenderDirectTitle)}" placeholder="留空默认使用文件名（批量上传时自动编号）" ${busy ? 'disabled' : ''}>
+            </div>
+            <div class="field" style="margin-top:10px">
+              <label for="char-render-direct-notes">备注说明（选填）</label>
+              <textarea id="char-render-direct-notes" rows="3" data-char-render-direct-notes placeholder="例如：商业定妆成片、茶室光线版、可直接供海外广告参考使用。" ${busy ? 'disabled' : ''}>${charEsc(charRenderDirectNotes)}</textarea>
+            </div>
+          </section>`
+        : `<section class="panel">
+            <div class="char-card-head">
+              <div>
+                <h3>角色参考 <span class="badge gray">可选</span></h3>
+                <p>选角色卡或上传参考图用于 AI 生成；不选也可以直接生成原创角色。</p>
+              </div>
+            </div>
+            <div class="char-mode-tabs" role="group" aria-label="角色参考来源">
+              <button type="button" class="char-mode-tab ${charRenderSourceMode === 'character' ? 'is-active' : ''}" data-char-render-mode="character" ${charRenderGenerating ? 'disabled' : ''}>选择角色卡</button>
+              <button type="button" class="char-mode-tab ${charRenderSourceMode === 'upload' ? 'is-active' : ''}" data-char-render-mode="upload" ${charRenderGenerating ? 'disabled' : ''}>上传参考图</button>
+            </div>
+            ${charRenderSourceMode === 'character'
+              ? (charsWithImg.length
+                  ? `<div class="char-source-chars">${charsWithImg.map(c => {
+                      const img = charImageUrl(c.card?.imageId || charReferenceIds(c)[0]);
+                      const nm = c.profile?.name || '未命名';
+                      return `<button type="button" class="char-source-char ${charRenderCharacterId === c.id ? 'is-active' : ''}" data-char-render-pick-char="${charEsc(c.id)}" ${charRenderGenerating ? 'disabled' : ''}><img src="${charEsc(img)}" alt="${charEsc(nm)}" loading="lazy"><span>${charEsc(nm)}</span></button>`;
+                    }).join('')}</div>`
+                  : `<p class="caption">角色库还没有可用图片，可切换「上传参考图」或只填写下方的素材与场景。</p>`)
+              : (charRenderUploadId
+                  ? `<div class="char-asset-ref-preview">
+                      <button type="button" class="char-zoom-trigger" data-char-zoom="${charEsc(charImageUrl(charRenderUploadId))}" data-char-zoom-title="角色图参考"><img src="${charEsc(charImageUrl(charRenderUploadId))}" alt="上传参考"></button>
+                      <div class="char-asset-ref-bar">
+                        <button type="button" class="quiet button-small" data-char-render-upload ${busy ? 'disabled' : ''}>更换</button>
+                        <button type="button" class="danger quiet button-small" data-char-render-clear-ref ${busy ? 'disabled' : ''}>移除</button>
+                      </div>
+                    </div>`
+                  : `<button type="button" class="char-drop-zone" data-char-render-upload data-char-drop="render-ref" ${busy ? 'disabled' : ''}>
+                      <strong>${charRenderUploading ? '上传中…' : '上传参考图片（用于生成）'}</strong>
+                      <span>拖入、Ctrl+V 粘贴或点击选择</span>
+                      <small class="mono">PNG / JPG / WebP · ${charFormatBytes(charLabSettings.maxUploadBytes)} 内</small>
+                    </button>`)}
+            <input type="file" accept="image/png,image/jpeg,image/webp" data-char-render-file hidden>
+            <div class="char-render-current-ref">
+              <span class="caption">当前参考：<strong>${charEsc(refLabel)}</strong></span>
+              ${(referenceId || charRenderUploadId) ? `<button type="button" class="quiet button-small" data-char-render-clear-ref ${charRenderGenerating ? 'disabled' : ''}>清除参考</button>` : ''}
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="char-card-head">
+              <div>
+                <h3>素材搭配 <span class="badge gray">${selectedCount ? '已选 ' + selectedCount : '可选'}</span></h3>
+                <p>发型 / 服装 / 鞋履 / 姿势各选一个，选中的素材图会随角色参考图一起作为图片附件发送；服装自带鞋履，默认不选鞋。</p>
+              </div>
+            </div>
+            ${selectedCount ? `<div class="char-render-selected-chips" aria-label="已选素材">
+              ${types.map(t => {
+                const picked = selectedEntries[t.key];
+                if (!picked) return '';
+                return `<button type="button" class="char-render-chip" data-char-render-clear-asset="${t.key}" ${charRenderGenerating ? 'disabled' : ''} title="点击取消选中">${charEsc(t.label)}：${charEsc(picked.name || t.label)} <span aria-hidden="true">×</span></button>`;
+              }).join('')}
+            </div>` : ''}
+            <div class="char-mode-tabs" role="group" aria-label="素材类别切换">
+              ${types.map(t => {
+                const count = (charAssetData?.[t.key]?.items || []).length;
+                const hasPicked = Boolean(selectedEntries[t.key]);
+                const isActive = charRenderAssetTab === t.key;
+                return `<button type="button" class="char-mode-tab ${isActive ? 'is-active' : ''}" data-char-render-asset-tab="${t.key}" aria-pressed="${isActive}" ${charRenderGenerating ? 'disabled' : ''}>${hasPicked ? '<span class="char-render-tab-dot" aria-hidden="true"></span>' : ''}${charEsc(t.label)} <span class="mono">${count}</span></button>`;
+              }).join('')}
+            </div>
+            ${(() => {
+              const activeType = types.find(t => t.key === charRenderAssetTab) || types[0];
+              if (!activeType) return '';
+              const list = charAssetData?.[activeType.key]?.items || [];
+              const picked = selectedEntries[activeType.key];
+              return `<div class="char-asset-pick-group">
+                <div class="char-asset-pick-head">
+                  <strong>${charEsc(activeType.label)}（${list.length}）</strong>
+                  ${picked ? `<button type="button" class="quiet button-small" data-char-render-clear-asset="${activeType.key}" ${charRenderGenerating ? 'disabled' : ''}>清除（${charEsc(picked.name || activeType.label)}）</button>` : '<span class="caption">每类最多显示两行，更多可滚动</span>'}
+                </div>
+                ${list.length
+                  ? `<div class="char-asset-strip">${list.map(item => `<button type="button" class="char-pick-item ${charRenderSelected[activeType.key] === item.id ? 'is-active' : ''}" data-char-render-pick-asset="${activeType.key}:${charEsc(item.id)}" ${charRenderGenerating ? 'disabled' : ''} title="${charEsc(item.name || activeType.label)}"><img src="${charEsc(charAssetMediaUrl(activeType.key, item, Boolean(item.thumb)))}" alt="${charEsc(item.name || activeType.label)}" loading="lazy"><span>${charEsc(item.name || '未命名')}</span></button>`).join('')}</div>`
+                  : `<p class="caption">暂无${charEsc(activeType.label)}素材，可先前往「素材库」解析入库。</p>`}
+              </div>`;
+            })()}
+          </section>
+
+          <section class="panel">
+            <div class="field">
+              <label for="char-render-notes">场景、光线与补充说明（选填）</label>
+              <textarea id="char-render-notes" rows="3" data-char-render-notes placeholder="例如：傍晚茶室窗边自然光，手持素色茶杯，表情温和放松。" ${charRenderGenerating ? 'disabled' : ''}>${charEsc(charRenderNotes)}</textarea>
+            </div>
+            <button type="button" class="primary wide" style="margin-top:12px" data-char-render-generate ${busy ? 'disabled' : ''}>${charRenderGenerating ? 'Codex 正在生成角色图…' : '生成 3:4 角色图'}</button>
+          </section>`}
     </div>
 
     <div class="char-left-col">
       <section class="panel char-sheet-panel">
         <div class="char-sheet-head">
           <div>
-            <h3>3:4 角色图</h3>
-            <p class="caption">${activeRender ? charEsc(activeRender.characterName || '原创角色') + ' · ' + charFormatTime(activeRender.createdAt) : '选角色、搭素材或直接写场景文字，点击生成'}</p>
+            <div class="char-render-title-row">
+              <h3>角色图</h3>
+              ${activeRender ? `<span class="badge ${activeOrigin === 'uploaded' ? 'jade' : 'gray'}">${charRenderOriginLabel(activeRender)}</span>` : ''}
+            </div>
+            <p class="caption">${activeRender ? charEsc(charRenderCaptionText(activeRender)) : '可从左侧生成 3:4 角色图，或直接上传本地成品图入库'}</p>
           </div>
           <div class="actions">
-            <button type="button" class="primary button-small" data-char-render-generate ${busy ? 'disabled' : ''}>${charRenderGenerating ? '生成中…' : '生成角色图'}</button>
-            ${activeUrl ? `<button type="button" class="button-small" data-char-copy-img="${charEsc(activeUrl)}">复制图片</button><a class="button-link button-small" href="${charEsc(activeUrl)}" download="${charEsc((activeRender?.characterName || 'character') + '-render.png')}">下载图片</a>` : ''}
+            <button type="button" class="${charRenderPanelMode === 'upload' ? 'primary ' : ''}button-small" data-char-render-quick-upload ${busy ? 'disabled' : ''}>${charRenderDirectUploading ? '上传中…' : '上传成品图'}</button>
+            ${charRenderPanelMode === 'generate' ? `<button type="button" class="primary button-small" data-char-render-generate ${busy ? 'disabled' : ''}>${charRenderGenerating ? '生成中…' : '生成角色图'}</button>` : ''}
+            ${activeRender ? `<button type="button" class="button-small" data-char-render-edit="${charEsc(activeRender.id)}">编辑信息</button>` : ''}
+            ${activeUrl ? `<button type="button" class="button-small" data-char-copy-img="${charEsc(activeUrl)}">复制图片</button><a class="button-link button-small" href="${charEsc(activeUrl)}" download="${charEsc((charRenderDisplayName(activeRender) || 'character') + '-render.png')}">下载图片</a>` : ''}
           </div>
+          <input type="file" multiple accept="image/png,image/jpeg,image/webp" data-char-render-quick-file hidden>
         </div>
-        <div class="char-render-stage">
+        <div class="char-render-stage" ${!charRenderGenerating ? 'data-char-drop="render-direct"' : ''}>
           ${charRenderGenerating
             ? `<div class="char-sheet-generating" role="status"><div class="char-spinner" aria-hidden="true"></div><strong>Codex 正在生成 3:4 角色图…</strong><p class="caption">通常需要 30–90 秒，请保持页面开启。</p></div>`
-            : activeRender
-              ? `<button type="button" class="char-zoom-trigger" data-char-zoom="${charEsc(activeUrl)}" data-char-zoom-title="角色图预览" aria-label="放大查看生成角色图"><img src="${charEsc(activeUrl)}" alt="${charEsc(activeRender.characterName || '角色图')}"></button>`
-              : `<div class="char-blueprint-preview"><strong class="mono">CHARACTER IMAGE</strong><p class="caption">单人全身或七分身 3:4 竖版成片，保留所选角色的脸型、体型，不会复制角色卡多视图排版。</p></div>`}
+            : charRenderDirectUploading
+              ? `<div class="char-sheet-generating" role="status"><div class="char-spinner" aria-hidden="true"></div><strong>正在上传成品图并写入本地库…</strong><p class="caption">免生成，完成后立即作为角色图资产展示。</p></div>`
+              : activeRender
+                ? `<button type="button" class="char-zoom-trigger" data-char-zoom="${charEsc(activeUrl)}" data-char-zoom-title="${charEsc(charRenderDisplayName(activeRender))}" aria-label="放大查看角色图"><img src="${charEsc(activeUrl)}" alt="${charEsc(charRenderDisplayName(activeRender))}"></button>`
+                : `<div class="char-blueprint-preview"><strong class="mono">CHARACTER IMAGE ASSET</strong><p class="caption">支持 AI 生成 3:4 单人角色图，也支持直接将本地成品图拖入此处或点击下方按钮入库。</p><button type="button" class="button-small" style="margin-top:10px" data-char-render-quick-upload ${busy ? 'disabled' : ''}>上传本地成品图</button></div>`}
         </div>
+        ${activeRender && (activeRender.notes || activeRender.assetLabels?.length || activeRender.originalFileName)
+          ? `<div class="char-render-stage-meta">
+              ${activeRender.notes ? `<p class="caption">备注：${charEsc(activeRender.notes)}</p>` : ''}
+              ${activeRender.assetLabels?.length ? `<p class="caption">搭配素材：${charEsc(activeRender.assetLabels.join('、'))}</p>` : ''}
+              ${activeRender.originalFileName ? `<p class="caption mono">原文件：${charEsc(activeRender.originalFileName)}</p>` : ''}
+            </div>`
+          : ''}
       </section>
 
       ${charLabRenders.length ? `<section class="panel">
-        <div class="char-card-head">
+        <div class="char-card-head char-render-library-head">
           <div>
-            <h3>最近生成</h3>
-            <p>最多显示最近 ${charLabSettings.maxRecentRenders} 张，记录保存在本地库。</p>
+            <h3>角色图资产 <span class="mono">(${filteredRenders.length}${filteredRenders.length !== charLabRenders.length ? ' / ' + charLabRenders.length : ''})</span></h3>
+            <p>全部保存在本地库，不限数量；支持按来源与关联角色筛选。</p>
           </div>
         </div>
-        <div class="char-render-history-grid">
-          ${charLabRenders.slice(0, charLabSettings.maxRecentRenders).map(r => `<article class="char-render-hist-item ${activeRender?.id === r.id ? 'is-active' : ''}">
-            <button type="button" class="char-render-hist-thumb" data-char-render-select="${charEsc(r.id)}" aria-label="查看角色图 ${charEsc(r.characterName || '原创')}"><img src="${charEsc(charImageUrl(r.imageId))}" alt="${charEsc(r.characterName || '角色图')}" loading="lazy"></button>
-            <button type="button" class="danger quiet button-small wide" data-char-render-delete="${charEsc(r.id)}">删除</button>
-          </article>`).join('')}
+        <div class="char-render-filter-bar">
+          <div class="char-mode-tabs char-render-filter-tabs" role="group" aria-label="按来源筛选角色图">
+            <button type="button" class="char-mode-tab ${charRenderFilterOrigin === 'all' ? 'is-active' : ''}" data-char-render-filter-origin="all">全部 <span class="mono">${charLabRenders.length}</span></button>
+            <button type="button" class="char-mode-tab ${charRenderFilterOrigin === 'uploaded' ? 'is-active' : ''}" data-char-render-filter-origin="uploaded">本地上传 <span class="mono">${uploadedCount}</span></button>
+            <button type="button" class="char-mode-tab ${charRenderFilterOrigin === 'generated' ? 'is-active' : ''}" data-char-render-filter-origin="generated">AI 生成 <span class="mono">${generatedCount}</span></button>
+          </div>
+          ${sortedChars.length
+            ? `<div class="char-render-filter-char">
+                <label class="sr-only" for="char-render-filter-char-select">按关联角色筛选</label>
+                <select id="char-render-filter-char-select" data-char-render-filter-char>
+                  <option value="">全部角色</option>
+                  <option value="__none__" ${charRenderFilterCharId === '__none__' ? 'selected' : ''}>未关联角色</option>
+                  ${sortedChars.map(c => `<option value="${charEsc(c.id)}" ${charRenderFilterCharId === c.id ? 'selected' : ''}>${charEsc(c.profile?.name || '未命名')}</option>`).join('')}
+                </select>
+              </div>`
+            : ''}
         </div>
+        ${filteredRenders.length
+          ? `<div class="char-render-history-grid">
+              ${filteredRenders.map(r => {
+                const origin = charRenderOrigin(r);
+                const label = charRenderDisplayName(r);
+                const dims = charRenderDimsText(r);
+                return `<article class="char-render-hist-item ${activeRender?.id === r.id ? 'is-active' : ''}">
+                  <button type="button" class="char-render-hist-thumb" data-char-render-select="${charEsc(r.id)}" aria-label="查看角色图 ${charEsc(label)}">
+                    <img src="${charEsc(charImageUrl(r.imageId))}" alt="${charEsc(label)}" loading="lazy">
+                    <span class="char-render-origin-pill ${origin === 'uploaded' ? 'is-uploaded' : 'is-generated'}">${charRenderOriginLabel(r)}</span>
+                  </button>
+                  <div class="char-render-hist-meta">
+                    <strong title="${charEsc(label)}">${charEsc(label)}</strong>
+                    ${dims ? `<span class="caption mono">${charEsc(dims)}</span>` : ''}
+                  </div>
+                  <div class="char-render-hist-actions">
+                    <button type="button" class="quiet button-small" data-char-render-edit="${charEsc(r.id)}">编辑</button>
+                    <button type="button" class="danger quiet button-small" data-char-render-delete="${charEsc(r.id)}">删除</button>
+                  </div>
+                </article>`;
+              }).join('')}
+            </div>`
+          : `<p class="caption" style="margin-top:8px">当前筛选条件下暂无角色图资产。</p>`}
       </section>` : ''}
     </div>
   </div>`;
@@ -1399,7 +1594,7 @@ async function charUploadImageToLibrary(input, targetType) {
   }
 
   if (targetType === 'render-ref') {
-    if (charRenderGenerating || charRenderUploading) return;
+    if (charRenderGenerating || charRenderUploading || charRenderDirectUploading) return;
     const file = files[0];
     const looksLikeImage = /^image\/(png|jpeg|webp)$/i.test(file.type) || /\.(png|jpe?g|webp)$/i.test(file.name || '');
     if (!looksLikeImage) return charToast('请选择 PNG、JPG 或 WebP 图片', true);
@@ -1428,6 +1623,90 @@ async function charUploadImageToLibrary(input, targetType) {
       charToast(err.message || '图片上传失败', true);
     } finally {
       charRenderUploading = false;
+      charRenderCurrentView();
+    }
+    return;
+  }
+
+  if (targetType === 'render-direct') {
+    if (charRenderGenerating || charRenderUploading || charRenderDirectUploading) return;
+    const accepted = [];
+    for (const file of files) {
+      const looksLikeImage = /^image\/(png|jpeg|webp)$/i.test(file.type) || /\.(png|jpe?g|webp)$/i.test(file.name || '');
+      if (!looksLikeImage) {
+        charToast('请选择 PNG、JPG 或 WebP 图片', true);
+        continue;
+      }
+      if (file.size > charLabSettings.maxUploadBytes) {
+        charToast('图片不能超过 ' + charFormatBytes(charLabSettings.maxUploadBytes), true);
+        continue;
+      }
+      accepted.push(file);
+    }
+    if (!accepted.length) return;
+    const linkedCharId = charRenderPanelMode === 'upload'
+      ? charRenderDirectCharId
+      : (charRenderDirectCharId || charRenderCharacterId || '');
+    const linkedChar = characterLabList.find(item => item.id === linkedCharId) || null;
+    const customTitle = charRenderDirectTitle.trim();
+    const customNotes = charRenderDirectNotes.trim();
+    charRenderDirectUploading = true;
+    charRenderCurrentView();
+    try {
+      const created = [];
+      for (let i = 0; i < accepted.length; i++) {
+        const file = accepted[i];
+        const dims = await charReadImageDimensions(file);
+        const imageId = charUid('img');
+        const res = await fetch(charImageUrl(imageId), {
+          method: 'PUT',
+          credentials: 'same-origin',
+          headers: { 'content-type': file.type || 'image/png' },
+          body: file,
+        });
+        if (!res.ok) throw new Error(await charReadError(res, '成品图上传失败'));
+        const originalFileName = String(file.name || '').trim().slice(0, 200);
+        const fallbackTitle = charStripImageExt(originalFileName) || linkedChar?.profile?.name || '本地成品图';
+        const title = customTitle
+          ? (accepted.length > 1 ? `${customTitle} ${i + 1}` : customTitle)
+          : fallbackTitle;
+        created.push({
+          id: charUid('render'),
+          imageId,
+          origin: 'uploaded',
+          title,
+          originalFileName,
+          prompt: '',
+          characterId: linkedChar?.id || null,
+          characterName: linkedChar?.profile?.name || '',
+          sourceType: linkedChar ? 'character' : 'upload',
+          referenceImageId: null,
+          assetIds: [],
+          assetLabels: [],
+          notes: customNotes,
+          width: dims.width,
+          height: dims.height,
+          createdAt: charNow(),
+        });
+      }
+      if (created.length) {
+        charLabRenders = [...created, ...charLabRenders];
+        charRenderActiveId = created[0].id;
+        if (charRenderFilterOrigin === 'generated') charRenderFilterOrigin = 'all';
+        if (charRenderFilterCharId && charRenderFilterCharId !== (linkedChar?.id || '__none__')) {
+          charRenderFilterCharId = '';
+        }
+        charRenderDirectTitle = '';
+        await charScheduleSaveLibrary(true);
+        if (typeof adStudioState !== 'undefined' && adStudioState) {
+          adStudioState.charactersLoaded = false;
+        }
+        charToast(created.length > 1 ? `已直接入库 ${created.length} 张角色图资产` : '角色图成品已直接入库');
+      }
+    } catch (err) {
+      charToast(err.message || '成品图上传失败', true);
+    } finally {
+      charRenderDirectUploading = false;
       charRenderCurrentView();
     }
   }
@@ -1513,7 +1792,7 @@ document.addEventListener('click', async e => {
     return;
   }
 
-  const b = e.target.closest('[data-char-tab],[data-char-reload],[data-char-list-filter],[data-char-list-view],[data-char-list-clear-filter],[data-char-create],[data-char-open],[data-char-back],[data-char-step],[data-char-card-template],[data-char-ref-mode],[data-char-upload-ref],[data-char-remove-ref],[data-char-remove-ref-one],[data-char-generate-ref],[data-char-import-ref],[data-char-codex-complete],[data-char-generate],[data-char-delete],[data-char-zoom],[data-char-assets-reload],[data-char-asset-subtab],[data-char-asset-upload],[data-char-asset-remove-ref],[data-char-asset-remove-ref-one],[data-char-asset-set-primary],[data-char-asset-fetch],[data-char-asset-analyze],[data-char-asset-gen-one],[data-char-asset-gen-all],[data-char-asset-filter],[data-char-asset-detail],[data-char-asset-delete],[data-char-render-mode],[data-char-render-pick-char],[data-char-render-upload],[data-char-render-clear-ref],[data-char-render-asset-tab],[data-char-render-clear-asset],[data-char-render-pick-asset],[data-char-render-generate],[data-char-render-select],[data-char-render-delete]');
+  const b = e.target.closest('[data-char-tab],[data-char-reload],[data-char-list-filter],[data-char-list-view],[data-char-list-clear-filter],[data-char-create],[data-char-open],[data-char-back],[data-char-step],[data-char-card-template],[data-char-ref-mode],[data-char-upload-ref],[data-char-remove-ref],[data-char-remove-ref-one],[data-char-generate-ref],[data-char-import-ref],[data-char-codex-complete],[data-char-generate],[data-char-delete],[data-char-zoom],[data-char-assets-reload],[data-char-asset-subtab],[data-char-asset-upload],[data-char-asset-remove-ref],[data-char-asset-remove-ref-one],[data-char-asset-set-primary],[data-char-asset-fetch],[data-char-asset-analyze],[data-char-asset-gen-one],[data-char-asset-gen-all],[data-char-asset-filter],[data-char-asset-detail],[data-char-asset-delete],[data-char-render-panel-mode],[data-char-render-direct-upload],[data-char-render-quick-upload],[data-char-render-direct-char],[data-char-render-direct-clear-char],[data-char-render-filter-origin],[data-char-render-edit],[data-char-render-edit-save],[data-char-render-mode],[data-char-render-pick-char],[data-char-render-upload],[data-char-render-clear-ref],[data-char-render-asset-tab],[data-char-render-clear-asset],[data-char-render-pick-asset],[data-char-render-generate],[data-char-render-select],[data-char-render-delete]');
   if (!b) return;
 
   try {
@@ -1950,6 +2229,63 @@ document.addEventListener('click', async e => {
     }
 
     // 角色图交互
+    if (b.dataset.charRenderPanelMode) {
+      charRenderPanelMode = b.dataset.charRenderPanelMode === 'upload' ? 'upload' : 'generate';
+      charRenderCurrentView();
+      return;
+    }
+    if (b.hasAttribute('data-char-render-direct-upload')) {
+      document.querySelector('[data-char-render-direct-file]')?.click();
+      return;
+    }
+    if (b.hasAttribute('data-char-render-quick-upload')) {
+      document.querySelector('[data-char-render-quick-file]')?.click();
+      return;
+    }
+    if (b.dataset.charRenderDirectChar) {
+      const cid = b.dataset.charRenderDirectChar;
+      charRenderDirectCharId = charRenderDirectCharId === cid ? '' : cid;
+      charRenderCurrentView();
+      return;
+    }
+    if (b.hasAttribute('data-char-render-direct-clear-char')) {
+      charRenderDirectCharId = '';
+      charRenderCurrentView();
+      return;
+    }
+    if (b.dataset.charRenderFilterOrigin) {
+      charRenderFilterOrigin = b.dataset.charRenderFilterOrigin;
+      charRenderCurrentView();
+      return;
+    }
+    if (b.dataset.charRenderEdit) {
+      charOpenRenderEditModal(b.dataset.charRenderEdit);
+      return;
+    }
+    if (b.dataset.charRenderEditSave) {
+      const target = charLabRenders.find(r => r.id === b.dataset.charRenderEditSave);
+      if (!target) return;
+      const titleInput = document.querySelector('#char-render-edit-title');
+      const charSelect = document.querySelector('#char-render-edit-char');
+      const notesInput = document.querySelector('#char-render-edit-notes');
+      const nextCharId = String(charSelect?.value || '').trim();
+      const linkedChar = characterLabList.find(c => c.id === nextCharId) || null;
+      target.title = String(titleInput?.value || '').trim().slice(0, 120);
+      target.characterId = linkedChar?.id || null;
+      target.characterName = linkedChar?.profile?.name || '';
+      if (charRenderOrigin(target) === 'uploaded') {
+        target.sourceType = linkedChar ? 'character' : 'upload';
+      }
+      target.notes = String(notesInput?.value || '').trim().slice(0, 2000);
+      await charScheduleSaveLibrary(true);
+      if (typeof adStudioState !== 'undefined' && adStudioState) {
+        adStudioState.charactersLoaded = false;
+      }
+      document.querySelector('#modal')?.close?.();
+      charToast('角色图信息已更新');
+      charRenderCurrentView();
+      return;
+    }
     if (b.dataset.charRenderMode) {
       charRenderSourceMode = b.dataset.charRenderMode;
       charRenderCurrentView();
@@ -2010,7 +2346,7 @@ document.addEventListener('click', async e => {
       const target = charLabRenders.find(r => r.id === rid);
       if (!target) return;
       const ok = typeof confirmDialog === 'function'
-        ? await confirmDialog({ title: '删除这张角色图？', body: '确认删除这张已生成的角色图与本地文件？', confirmLabel: '删除' })
+        ? await confirmDialog({ title: '删除这张角色图？', body: `确认删除「${charRenderDisplayName(target)}」及其本地文件？`, confirmLabel: '删除' })
         : (typeof confirm === 'function' ? confirm('删除这张角色图？') : true);
       if (!ok) return;
       charLabRenders = charLabRenders.filter(r => r.id !== rid);
@@ -2019,6 +2355,9 @@ document.addEventListener('click', async e => {
         await charDeleteImageQuiet(target.imageId);
       }
       await charScheduleSaveLibrary(true);
+      if (typeof adStudioState !== 'undefined' && adStudioState) {
+        adStudioState.charactersLoaded = false;
+      }
       charToast('角色图已删除');
       charRenderCurrentView();
       return;
@@ -2088,6 +2427,9 @@ document.addEventListener('click', async e => {
         const render = {
           id: charUid('render'),
           imageId,
+          origin: 'generated',
+          title: '',
+          originalFileName: '',
           prompt,
           characterId: chosenChar?.id || null,
           characterName: chosenChar?.profile?.name || '',
@@ -2103,6 +2445,9 @@ document.addEventListener('click', async e => {
         charLabRenders.unshift(render);
         charRenderActiveId = render.id;
         await charScheduleSaveLibrary(true);
+        if (typeof adStudioState !== 'undefined' && adStudioState) {
+          adStudioState.charactersLoaded = false;
+        }
         charToast('3:4 角色图已生成');
       } catch (err) {
         charToast(err?.name === 'AbortError' ? '生成超时，请重试' : (err.message || '角色图生成失败'), true);
@@ -2203,6 +2548,14 @@ document.addEventListener('input', e => {
     charRenderNotes = el.value;
     return;
   }
+  if (el.hasAttribute('data-char-render-direct-title')) {
+    charRenderDirectTitle = el.value;
+    return;
+  }
+  if (el.hasAttribute('data-char-render-direct-notes')) {
+    charRenderDirectNotes = el.value;
+    return;
+  }
   if (el.dataset.charDraftType) {
     const type = el.dataset.charDraftType;
     const draft = charAssetDrafts?.[type];
@@ -2255,6 +2608,17 @@ document.addEventListener('change', async e => {
     await charUploadImageToLibrary(file, 'render-ref');
     return;
   }
+  if ((el.hasAttribute('data-char-render-direct-file') || el.hasAttribute('data-char-render-quick-file')) && el.files?.length) {
+    const files = Array.from(el.files);
+    el.value = '';
+    await charUploadImageToLibrary(files, 'render-direct');
+    return;
+  }
+  if (el.hasAttribute('data-char-render-filter-char')) {
+    charRenderFilterCharId = el.value;
+    charRenderCurrentView();
+    return;
+  }
   if (el.dataset.charAssetType) {
     charAssetSelectedTypes[el.dataset.charAssetType] = Boolean(el.checked);
     charRenderCurrentView();
@@ -2303,6 +2667,8 @@ if (typeof window !== 'undefined') {
       await charUploadImageToLibrary(files, 'card-ref');
     } else if (charLabTab === 'assets' && charAssetSubTab === 'ingest') {
       await charUploadImageToLibrary(files, 'asset-ref');
+    } else if (charLabTab === 'render' && charRenderPanelMode === 'upload') {
+      await charUploadImageToLibrary(files, 'render-direct');
     } else if (charLabTab === 'render' && charRenderSourceMode === 'upload') {
       await charUploadImageToLibrary(files[0], 'render-ref');
     }
