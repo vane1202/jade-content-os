@@ -13,6 +13,7 @@ import {createWebPlanService} from './codex-web-service.mjs';
 import {createScriptService} from './codex-script-service.mjs';
 import {createPublishingService} from './publishing-service.mjs';
 import {createCharacterLab,isLocalNodeRuntime} from '../src/character-lab/index.js';
+import {createAdStudio} from '../src/ad-studio/index.js';
 import {createViralStructureService} from './viral-structure-service.mjs';
 import http from 'node:http';
 import {spawn} from 'node:child_process';
@@ -37,6 +38,7 @@ const scriptService=createScriptService(dir,read,write);
 const webPlanService=createWebPlanService(dir,read);
 const publishing=createPublishingService(dir);
 const characterLab=isLocalNodeRuntime()?createCharacterLab():null;
+const adStudio=isLocalNodeRuntime()?createAdStudio({root,localDataDir:dir,characterLab,getWorkspaceData:()=>read()}):null;
 const viralStructures=createViralStructureService(dir,{onImportItem:item=>reachCollector.addImportedItem(item)});
 const matrixEnvironments=createMatrixEnvironments(read);
 function topicSignals(){const all=[...inspirationFeed.cached().filter(i=>i.type!=='news'||creativeLeadKind(i))];for(const f of ['agent-reach.json','social-feed.json']){try{const cache=JSON.parse(fs.readFileSync(path.join(dir,f),'utf8'));all.push(...(cache.items||[]).filter(i=>i.platform!=='Facebook'||i.contentType==='ad'));}catch{}}return all;}
@@ -63,6 +65,23 @@ try{
    }
   }
   await characterLab.handleRequest(req,res,url);
+  return;
+ }
+ if(url.pathname==='/api/ad-studio'||url.pathname.startsWith('/api/ad-studio/')){
+  if(!adStudio)return reply({error:'海外广告工作台仅在本地 Node 工作台可用'},404);
+  if(req.method!=='GET'){
+   if(req.headers.origin!==origin)return reply({error:'请求来源不匹配'},403);
+   const isBinaryUpload=req.method==='POST'&&/^\/api\/ad-studio\/campaigns\/[^/]+\/(shots\/[^/]+\/upload|refs\/import)$/.test(url.pathname);
+   const ct=String(req.headers['content-type']||'').toLowerCase();
+   if(isBinaryUpload){
+    if(ct&&!/^(application\/json|image\/(png|jpeg|jpg|webp)|video\/(mp4|quicktime|webm)|application\/octet-stream)/.test(ct)){
+     return reply({error:'不支持的上传格式'},415);
+    }
+   }else if((req.method==='POST'||req.method==='PUT')&&ct&&!ct.startsWith('application/json')){
+    return reply({error:'请求格式需为 application/json'},415);
+   }
+  }
+  await adStudio.handleRequest(req,res,url);
   return;
  }
  if(req.method!=='GET'&&(req.headers.origin!==origin||(req.method!=='DELETE'&&!req.headers['content-type']?.startsWith('application/json'))))return reply({error:'请求来源不匹配'},403);
@@ -128,7 +147,7 @@ try{
   if(url.pathname==='/api/sync-plan'){if(!Array.isArray(data.items)||data.items.length>10000)throw Error('云端记录不完整');data.items.forEach(validateItem);const id=randomUUID();const plan=planSync(state.items,data.items,state.base,randomUUID);sessions.set(id,{snapshot:state.items,created:Date.now()});return reply({id,...plan});}
   if(url.pathname==='/api/sync-finish'){const session=sessions.get(data.id);if(!session||Date.now()-session.created>600000)throw Error('同步会话已过期，请重新同步');if(!Array.isArray(data.items))throw Error('同步结果不完整');data.items.forEach(validateItem);const result=finishSync(state.items,data.items,session.snapshot);write({...result,lastSync:new Date().toISOString()});sessions.delete(data.id);return reply({ok:true,count:result.items.length});}
  }
- if(req.method==='GET'&&url.pathname==='/'){res.setHeader('Content-Type','text/html;charset=utf-8');const readSource=name=>fs.readFileSync(path.join(root,'src',name),'utf8');const appCss=loadStyles(root);const appJs=fs.readFileSync(path.join(root,'node_modules/opencc-js/dist/umd/t2cn.js'),'utf8')+'\n'+readSource('shooting-script-print.js').replace("import OpenCC from 'opencc-js/t2cn';",'').replaceAll('export ','')+'\n'+readSource('factory-policy.js').replaceAll('export ','')+'\n'+readSource('video-cover.js').replaceAll('export ','')+'\n'+readSource('creative-leads.js').replaceAll('export ','')+'\n'+readSource('factory-research.js').replaceAll('export ','')+'\n'+readSource('inspiration-origin.js').replaceAll('export ','')+'\n'+readSource('grok-prompt.js').replaceAll('export ','')+'\n'+readSource('app.js')+'\n'+readSource('sync-ui.js')+'\n'+readSource('drive-ui.js')+'\n'+readSource('signals-ui.js')+'\n'+readSource('social-ui.js')+'\n'+readSource('reach-ui.js')+'\n'+readSource('grok-web-ui.js')+'\n'+readSource('codex-script-ui.js')+'\n'+readSource('publishing-ui.js')+'\n'+readSource('matrix-ui.js')+'\n'+readSource('topic-codex-ui.js')+(characterLab?'\n'+readSource('character-lab/prompts.js').replaceAll('export ','')+'\n'+readSource('character-lab/client.js'):'')+'\n'+readSource('viral-structure-ui.js');return res.end(readSource('index.html').replace('/*__APP_CSS__*/',()=>appCss).replace('/*__APP_JS__*/',()=>appJs));}
+ if(req.method==='GET'&&url.pathname==='/'){res.setHeader('Content-Type','text/html;charset=utf-8');const readSource=name=>fs.readFileSync(path.join(root,'src',name),'utf8');const appCss=loadStyles(root);const appJs=fs.readFileSync(path.join(root,'node_modules/opencc-js/dist/umd/t2cn.js'),'utf8')+'\n'+readSource('shooting-script-print.js').replace("import OpenCC from 'opencc-js/t2cn';",'').replaceAll('export ','')+'\n'+readSource('factory-policy.js').replaceAll('export ','')+'\n'+readSource('video-cover.js').replaceAll('export ','')+'\n'+readSource('creative-leads.js').replaceAll('export ','')+'\n'+readSource('factory-research.js').replaceAll('export ','')+'\n'+readSource('inspiration-origin.js').replaceAll('export ','')+'\n'+readSource('grok-prompt.js').replaceAll('export ','')+'\n'+readSource('app.js')+'\n'+readSource('sync-ui.js')+'\n'+readSource('drive-ui.js')+'\n'+readSource('signals-ui.js')+'\n'+readSource('social-ui.js')+'\n'+readSource('reach-ui.js')+'\n'+readSource('grok-web-ui.js')+'\n'+readSource('codex-script-ui.js')+'\n'+readSource('publishing-ui.js')+'\n'+readSource('matrix-ui.js')+'\n'+readSource('topic-codex-ui.js')+(characterLab?'\n'+readSource('character-lab/prompts.js').replaceAll('export ','')+'\n'+readSource('character-lab/client.js'):'')+(adStudio?'\n'+readSource('ad-studio/models.js').replaceAll('export ','')+(fs.existsSync(path.join(root,'src','ad-studio','client.js'))?'\n'+readSource('ad-studio/client.js'):''):'')+'\n'+readSource('viral-structure-ui.js');return res.end(readSource('index.html').replace('/*__APP_CSS__*/',()=>appCss).replace('/*__APP_JS__*/',()=>appJs));}
  return reply({error:'没有这个操作'},404);
 }catch(e){return reply({error:e.message},400);}});
 server.on('error',e=>{console.error(e.code==='EADDRINUSE'?'工作台已启动：'+origin:e.message);process.exitCode=1;});
