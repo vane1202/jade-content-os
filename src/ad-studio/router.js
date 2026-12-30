@@ -96,13 +96,74 @@ function pickCreatePayload(body) {
   const out = {};
   const allowed = [
     'template_id', 'variant_code', 'campaign_id', 'title',
-    'region_code', 'region_vars', 'engine', 'tail_mode',
-    'character_refs', 'shots_override', 'clone_from',
+    'region_code', 'region', 'region_vars', 'engine', 'tail_mode',
+    'character_refs', 'allow_default_character_refs',
+    'confirm_prompt_conflicts', 'confirm_region_leaks',
+    'shots_override', 'clone_from',
   ];
   for (const key of allowed) {
     if (body[key] !== undefined) out[key] = body[key];
   }
   return out;
+}
+
+function buildDraftState(body, cid, existing = {}) {
+  const prev = existing && typeof existing === 'object' ? existing : {};
+  const payload = pickCreatePayload(body);
+  const shots = Array.isArray(body.shots_override)
+    ? body.shots_override
+    : (Array.isArray(body.shots) ? body.shots : (Array.isArray(prev.shots_override) ? prev.shots_override : []));
+  const rvars = body.region_vars && typeof body.region_vars === 'object'
+    ? body.region_vars
+    : (prev.region_vars && typeof prev.region_vars === 'object' ? prev.region_vars : {});
+  return {
+    ...prev,
+    ...payload,
+    campaign_id: cid,
+    title: body.title !== undefined ? String(body.title || '') : (prev.title || cid),
+    template_id: body.template_id !== undefined ? String(body.template_id || '') : (prev.template_id || ''),
+    template_name: body.template_name !== undefined ? String(body.template_name || '') : (prev.template_name || ''),
+    variant_code: body.variant_code !== undefined ? String(body.variant_code || '') : (prev.variant_code || ''),
+    region_code: body.region_code !== undefined ? String(body.region_code || '') : (prev.region_code || ''),
+    region: body.region !== undefined ? String(body.region || '') : (prev.region || ''),
+    engine: body.engine !== undefined ? String(body.engine || 'hybrid') : (prev.engine || 'hybrid'),
+    tail_mode: body.tail_mode !== undefined ? String(body.tail_mode || 'universal') : (prev.tail_mode || 'universal'),
+    goal: body.goal !== undefined ? String(body.goal || '') : (prev.goal || ''),
+    platform: body.platform !== undefined ? String(body.platform || '') : (prev.platform || ''),
+    notes: body.notes !== undefined ? String(body.notes || '') : (prev.notes || ''),
+    fullScript: body.fullScript !== undefined ? String(body.fullScript || '') : (prev.fullScript || ''),
+    wizardStep: Number.isInteger(Number(body.wizardStep))
+      ? Math.max(1, Math.min(4, Number(body.wizardStep)))
+      : (Number.isInteger(Number(prev.wizardStep)) ? Number(prev.wizardStep) : 1),
+    region_vars: rvars,
+    character_refs: body.character_refs !== undefined ? body.character_refs : (prev.character_refs || {}),
+    allow_default_character_refs: body.allow_default_character_refs !== undefined
+      ? Boolean(body.allow_default_character_refs)
+      : Boolean(prev.allow_default_character_refs),
+    selectedCharacterIds: Array.isArray(body.characterIds)
+      ? body.characterIds
+      : (Array.isArray(body.selectedCharacterIds) ? body.selectedCharacterIds : (prev.selectedCharacterIds || [])),
+    selectedRenderIds: Array.isArray(body.selectedRenderIds)
+      ? body.selectedRenderIds
+      : (prev.selectedRenderIds || []),
+    selectedMaterialIds: Array.isArray(body.referenceIds)
+      ? body.referenceIds
+      : (Array.isArray(body.selectedMaterialIds) ? body.selectedMaterialIds : (prev.selectedMaterialIds || [])),
+    selectedReuseClips: Array.isArray(body.selectedReuseClips)
+      ? body.selectedReuseClips
+      : (prev.selectedReuseClips || []),
+    shots_override: shots,
+    expected_duration_sec: body.expected_duration_sec !== undefined
+      ? Number(body.expected_duration_sec) || 0
+      : (Number(prev.expected_duration_sec) || 0),
+    expected_total_frames: body.expected_total_frames !== undefined
+      ? Number(body.expected_total_frames) || 0
+      : (Number(prev.expected_total_frames) || 0),
+    shot_count: body.shot_count !== undefined
+      ? Number(body.shot_count) || shots.length
+      : (Number(prev.shot_count) || shots.length),
+    savedAt: new Date().toISOString(),
+  };
 }
 
 function mimeExtForUpload(contentType) {
@@ -214,11 +275,24 @@ export function createAdStudioRouter({
       if (seen.has(cid)) continue;
       const variants = variantsByCampaign.get(cid) || [];
       const deliveries = deliveriesByCampaign.get(cid) || [];
-      const normalized = normalizeAdCampaign({ ...local, localVariant: variants[0] || null });
+      const draftState = local.draftState || local.draftPayload || null;
+      const normalized = normalizeAdCampaign({
+        ...local,
+        template_id: local.template_id || local.templateId || draftState?.template_id || '',
+        template_name: local.template_name || local.templateName || draftState?.template_name || '',
+        variant_code: local.variant_code || local.variantCode || draftState?.variant_code || '',
+        expected_duration_sec: local.expected_duration_sec ?? local.expectedDurationSec ?? draftState?.expected_duration_sec ?? 0,
+        expected_total_frames: local.expected_total_frames ?? local.expectedTotalFrames ?? draftState?.expected_total_frames ?? 0,
+        shot_count: local.shot_count ?? local.shotCount ?? draftState?.shot_count ?? (Array.isArray(draftState?.shots_override) ? draftState.shots_override.length : 0),
+        localVariant: variants[0] || null,
+      });
       merged.push({
         ...normalized,
+        draft: Boolean(local.draft),
         localMeta: {
-          notes: local.notes || '',
+          notes: local.notes || draftState?.notes || '',
+          goal: local.goal || draftState?.goal || '',
+          platform: local.platform || draftState?.platform || '',
           tags: Array.isArray(local.tags) ? local.tags : [],
           variants,
           deliveries,
@@ -226,6 +300,8 @@ export function createAdStudioRouter({
           referenceIds: Array.isArray(local.referenceIds) ? local.referenceIds : [],
           frozenRefs: Array.isArray(local.frozenRefs) ? local.frozenRefs : [],
           draft: Boolean(local.draft),
+          draftState,
+          draftPayload: local.draftPayload || draftState,
         },
         source: local.draft ? 'draft' : 'local',
       });
@@ -432,40 +508,51 @@ export function createAdStudioRouter({
             sendJson(res, 400, { error: 'campaign_id 不合法' });
             return true;
           }
+          const prevStore = storage.readStore();
+          const prevRec = (prevStore.campaigns || []).find(c => (c.campaignId || c.campaign_id || c.id) === cid) || {};
+          const draftState = buildDraftState(body, cid, prevRec.draftState || prevRec.draftPayload || {});
           const campaign = storage.upsertCampaign({
             campaign_id: cid,
-            title: body.title || cid,
-            region_code: body.region_code || body.regionCode || '',
-            region: body.region || body.region_code || body.regionCode || '',
-            template_id: body.template_id || body.templateId || '',
-            tail_mode: body.tail_mode || body.tailMode || 'custom',
-            engine: body.engine || 'hybrid',
-            notes: body.notes || '',
-            tags: body.tags || [],
+            title: draftState.title || cid,
+            region_code: draftState.region_code || '',
+            region: draftState.region || draftState.region_code || '',
+            template_id: draftState.template_id || '',
+            template_name: draftState.template_name || prevRec.template_name || prevRec.templateName || '',
+            variant_code: draftState.variant_code || '',
+            tail_mode: draftState.tail_mode || 'universal',
+            engine: draftState.engine || 'hybrid',
+            expected_duration_sec: draftState.expected_duration_sec || 0,
+            expected_total_frames: draftState.expected_total_frames || 0,
+            shot_count: draftState.shot_count || 0,
+            notes: draftState.notes || '',
+            goal: draftState.goal || '',
+            platform: draftState.platform || '',
+            tags: body.tags || prevRec.tags || [],
           });
-          // Store frozen draft metadata on local store record
+          // Store full draft metadata on local store record (updating in place for same campaign_id)
           const store = storage.readStore();
           const idx = store.campaigns.findIndex(c => (c.campaignId || c.campaign_id || c.id) === cid);
           if (idx >= 0) {
             store.campaigns[idx] = {
               ...store.campaigns[idx],
               draft: true,
-              characterIds,
-              referenceIds,
-              draftPayload: pickCreatePayload(body),
+              characterIds: characterIds.length ? characterIds : (draftState.selectedCharacterIds || []),
+              referenceIds: referenceIds.length ? referenceIds : (draftState.selectedMaterialIds || []),
+              draftState,
+              draftPayload: draftState,
             };
             storage.saveStore(store);
           }
           const variant = storage.upsertVariant({
-            id: `var_${cid}_${String(body.variant_code || body.variantCode || 'A').toLowerCase()}`,
+            id: `var_${cid}_${String(draftState.variant_code || 'A').toLowerCase()}`,
             campaignId: cid,
-            label: body.variantLabel || `${body.region || body.region_code || '默认'} ${body.variant_code || 'A'}版`,
-            language: body.language || '',
-            regionCode: body.region_code || body.regionCode || '',
+            label: body.variantLabel || `${draftState.region || draftState.region_code || '默认'} ${draftState.variant_code || 'A'}版`,
+            language: draftState.region_vars?.language || body.language || '',
+            regionCode: draftState.region_code || '',
             deliveryStatus: '待制作',
-            notes: body.notes || '',
+            notes: draftState.notes || '',
           });
-          sendJson(res, 200, { ok: true, mode: 'draft', campaign: store.campaigns[idx] || campaign, variant });
+          sendJson(res, 200, { ok: true, mode: 'draft', campaign: store.campaigns[idx] || campaign, draftState, variant });
           return true;
         }
 
@@ -489,16 +576,25 @@ export function createAdStudioRouter({
         let localCampaign = null;
         let localVariant = null;
         if (createdId && isValidAdId(createdId)) {
+          const prevStore = storage.readStore();
+          const prevRec = (prevStore.campaigns || []).find(c => (c.campaignId || c.campaign_id || c.id) === createdId) || {};
           localCampaign = storage.upsertCampaign({
             campaign_id: createdId,
             title: payload.title || data.title || createdId,
             region_code: payload.region_code || '',
             region: body.region || payload.region_code || '',
-            template_id: payload.template_id || '',
+            template_id: payload.template_id || data.template_id || '',
+            template_name: body.template_name || data.template_name || prevRec.template_name || '',
+            variant_code: payload.variant_code || data.variant_code || '',
             tail_mode: payload.tail_mode || 'custom',
             engine: payload.engine || 'hybrid',
-            notes: body.notes || '',
-            tags: body.tags || [],
+            expected_duration_sec: body.expected_duration_sec ?? prevRec.expected_duration_sec ?? 0,
+            expected_total_frames: body.expected_total_frames ?? prevRec.expected_total_frames ?? 0,
+            shot_count: body.shot_count ?? prevRec.shot_count ?? 0,
+            notes: body.notes ?? prevRec.notes ?? '',
+            goal: body.goal ?? prevRec.goal ?? '',
+            platform: body.platform ?? prevRec.platform ?? '',
+            tags: body.tags || prevRec.tags || [],
           });
           const store = storage.readStore();
           const idx = store.campaigns.findIndex(c => (c.campaignId || c.campaign_id || c.id) === createdId);
@@ -506,9 +602,14 @@ export function createAdStudioRouter({
             store.campaigns[idx] = {
               ...store.campaigns[idx],
               draft: false,
+              draftState: null,
+              draftPayload: null,
               characterIds,
               referenceIds,
-              variantCode: String(payload.variant_code || 'A'),
+              variantCode: String(payload.variant_code || data.variant_code || 'A'),
+              variant_code: String(payload.variant_code || data.variant_code || 'A'),
+              goal: String(body.goal ?? prevRec.goal ?? ''),
+              platform: String(body.platform ?? prevRec.platform ?? ''),
               cloneFrom: payload.clone_from || null,
             };
             storage.saveStore(store);
@@ -518,13 +619,35 @@ export function createAdStudioRouter({
             id: `var_${createdId}_${String(payload.variant_code || 'A').toLowerCase()}`,
             campaignId: createdId,
             label: body.variantLabel || `${body.region || payload.region_code || createdId} ${payload.variant_code || 'A'}版`,
-            language: body.language || '',
+            language: body.region_vars?.language || body.language || '',
             regionCode: payload.region_code || '',
             deliveryStatus: '待制作',
             notes: body.notes || '',
           });
         }
         sendJson(res, 200, { ok: true, mode: 'create', ...data, localCampaign, localVariant });
+        return true;
+      }
+
+      // ---- Draft read (works offline too) ----
+      const draftMatch = /^\/campaigns\/([^/]+)\/draft$/.exec(sub);
+      if (req.method === 'GET' && draftMatch) {
+        const campaignId = safeDecode(draftMatch[1]);
+        if (!campaignId || !isValidAdId(campaignId)) {
+          sendJson(res, 400, { error: 'campaignId 不合法' });
+          return true;
+        }
+        const store = storage.readStore();
+        const rec = (store.campaigns || []).find(c => (c.campaignId || c.campaign_id || c.id) === campaignId);
+        if (!rec || !rec.draft) {
+          sendJson(res, 404, { error: '未找到本地草稿：' + campaignId });
+          return true;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          campaign: rec,
+          draftState: rec.draftState || rec.draftPayload || {},
+        });
         return true;
       }
 
@@ -867,6 +990,23 @@ export function createAdStudioRouter({
         return true;
       }
 
+      // ---- Plan preview (strictly read-only, unified with Python resolve_shot_engine) ----
+      if (req.method === 'POST' && sub === '/campaigns/plan-preview') {
+        const body = await readJsonBody(req);
+        const payload = pickCreatePayload(body);
+        const pyRes = await requestPython(config, 'POST', '/api/campaigns/plan-preview', {
+          body: payload,
+          timeoutMs: deps.timeoutMs ?? 10_000,
+          fetchImpl: deps.fetchImpl,
+        });
+        if (!pyRes.ok) {
+          sendJson(res, pyRes.status || 503, { online: pyRes.status !== 503, error: pyRes.error, data: pyRes.data });
+          return true;
+        }
+        sendJson(res, 200, rewriteMediaUrls(pyRes.data || {}));
+        return true;
+      }
+
       // ---- Voice timing exports ----
       const voiceMatch = /^\/campaigns\/([^/]+)\/voice-timing$/.exec(sub);
       if (req.method === 'GET' && voiceMatch) {
@@ -883,6 +1023,32 @@ export function createAdStudioRouter({
         );
         if (!pyRes.ok) {
           sendJson(res, pyRes.status || 503, { online: pyRes.status !== 503, error: pyRes.error });
+          return true;
+        }
+        sendJson(res, 200, rewriteMediaUrls(pyRes.data || {}));
+        return true;
+      }
+
+      // ---- Versioned campaign exports (write & read) ----
+      const exportsMatch = /^\/campaigns\/([^/]+)\/exports$/.exec(sub);
+      if ((req.method === 'GET' || req.method === 'POST') && exportsMatch) {
+        const campaignId = safeDecode(exportsMatch[1]);
+        if (!campaignId || !isValidAdId(campaignId)) {
+          sendJson(res, 400, { error: 'campaignId 不合法' });
+          return true;
+        }
+        const pyRes = await requestPython(
+          config,
+          req.method,
+          `/api/campaigns/${encodeURIComponent(campaignId)}/exports`,
+          {
+            body: req.method === 'POST' ? await readJsonBody(req) : undefined,
+            timeoutMs: deps.timeoutMs ?? 12_000,
+            fetchImpl: deps.fetchImpl,
+          },
+        );
+        if (!pyRes.ok) {
+          sendJson(res, pyRes.status || 503, { online: pyRes.status !== 503, error: pyRes.error, data: pyRes.data });
           return true;
         }
         sendJson(res, 200, rewriteMediaUrls(pyRes.data || {}));

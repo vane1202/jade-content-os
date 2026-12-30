@@ -82,6 +82,16 @@ export function calcQaSamples(shotCount, samplesPerShot = 3) {
   return Math.round(count) * Math.round(per);
 }
 
+export function resolveShotEngine(shot, effectiveEngine = 'hybrid') {
+  if (!shot || typeof shot !== 'object') return 'flow';
+  if (shot.reuse_clip || shot.reuseClip) return 'reuse';
+  const eff = String(effectiveEngine || 'hybrid').trim().toLowerCase();
+  if (eff === 'muse' || eff === 'flow') return eff;
+  const pref = String(shot.preferred_engine || shot.preferredEngine || '').trim().toLowerCase();
+  if (pref === 'muse' || pref === 'flow') return pref;
+  return shot.lipsync ? 'flow' : 'muse';
+}
+
 export function deriveCampaignStatus(snapshot, localVariant) {
   const campaign = snapshot && typeof snapshot === 'object'
     ? (snapshot.campaign && typeof snapshot.campaign === 'object' ? snapshot.campaign : snapshot)
@@ -168,28 +178,45 @@ export function normalizeAdCampaign(raw = {}) {
     schemaVersion: 1,
     id,
     campaignId: id,
+    campaign_id: id,
     title: String(src.title || id).trim(),
     regionCode: String(src.region_code || src.regionCode || '').trim(),
+    region_code: String(src.region_code || src.regionCode || '').trim(),
     region: String(src.region || src.region_code || src.regionCode || '').trim(),
     templateId: String(src.template_id || src.templateId || '').trim(),
+    template_id: String(src.template_id || src.templateId || '').trim(),
     templateName: String(src.template_name || src.templateName || '').trim(),
+    template_name: String(src.template_name || src.templateName || '').trim(),
+    variantCode: String(src.variant_code || src.variantCode || '').trim(),
+    variant_code: String(src.variant_code || src.variantCode || '').trim(),
     tailMode: String(src.tail_mode || src.tailMode || 'custom').trim(),
+    tail_mode: String(src.tail_mode || src.tailMode || 'custom').trim(),
     engine: String(src.engine || src.default_engine || 'hybrid').trim(),
     fps,
     expectedTotalFrames,
+    expected_total_frames: expectedTotalFrames,
     expectedDurationSec,
+    expected_duration_sec: expectedDurationSec,
     shotCount,
+    shot_count: shotCount,
     completedShots,
+    completed_shots: completedShots,
     qaSampleCount: calcQaSamples(shotCount),
     configFile: String(src.config_file || src.configFile || '').trim(),
     currentDeliveryVersion: src.current_delivery_version ?? src.currentDeliveryVersion ?? null,
+    current_delivery_version: src.current_delivery_version ?? src.currentDeliveryVersion ?? null,
     status: String(src.status || 'PLANNED').trim(),
     exitCode,
+    exit_code: exitCode,
     exitInfo: mapExitCode(exitCode),
     deliveryStatus: deriveCampaignStatus(src, src.localVariant),
+    delivery_status: deriveCampaignStatus(src, src.localVariant),
     notes: String(src.notes || '').trim(),
+    goal: String(src.goal || '').trim(),
+    platform: String(src.platform || '').trim(),
     tags: Array.isArray(src.tags) ? src.tags.map(t => String(t).trim()).filter(Boolean) : [],
     updatedAt: src.updated_at || src.updatedAt || new Date().toISOString(),
+    updated_at: src.updated_at || src.updatedAt || new Date().toISOString(),
   };
 }
 

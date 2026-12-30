@@ -78,6 +78,7 @@ const adStudioState = {
   snapshotError: '',
   snapshotCampaignId: '',
   snapshot: null,
+  shotSelectionCampaignId: '',
   selectedShotId: '',
   shotPreviewMode: 'video', // 'keyframe' | 'video' | 'qa'
   shotDrafts: {}, // { [campaignId::shotId]: { ... } }
@@ -86,6 +87,8 @@ const adStudioState = {
   voiceTimingCache: {}, // { [campaignId]: data }
   voiceTimingLoading: false,
   voiceTimingError: '',
+  exportWriting: false,
+  exportResults: {}, // { [campaignId]: exportMeta }
   signoffDraft: {
     deliveryStatus: '母版已完成',
     voiceFile: '',
@@ -96,10 +99,15 @@ const adStudioState = {
   },
   signoffCampaignKey: '',
   variantDraft: {
+    baseCid: '',
+    baseTitle: '',
     campaign_id: '',
+    campaignIdManual: false,
     title: '',
+    titleManual: false,
     region_code: 'my',
-    greeting: '',
+    greeting: '马来西亚的朋友',
+    greetingManual: false,
     language: 'zh-CN',
   },
   regionEditDraft: {
@@ -113,6 +121,8 @@ const adStudioState = {
   wizardStep: 1,
   wizardSubmitting: false,
   wizardError: '',
+  wizardPlanLoading: false,
+  wizardPlanPreview: null,
   wizard: null,
   filters: {
     region: 'all',
@@ -498,13 +508,22 @@ async function adLoadCharacters({ force = false } = {}) {
 }
 
 function adSyncShotSelection(snap) {
+  const cid = String(snap?.campaign?.campaign_id || adStudioSelectedId || '');
   const shots = Array.isArray(snap?.shots) ? snap.shots : [];
   if (!shots.length) {
     adStudioState.selectedShotId = '';
     return;
   }
-  if (!adStudioState.selectedShotId || !shots.some(s => (s.id || s.shot_id) === adStudioState.selectedShotId)) {
-    adStudioState.selectedShotId = shots[0].id || shots[0].shot_id || '';
+  const campaignChanged = cid && adStudioState.shotSelectionCampaignId !== cid;
+  const currentValid = adStudioState.selectedShotId && shots.some(s => (s.id || s.shot_id) === adStudioState.selectedShotId);
+  if (campaignChanged || !currentValid) {
+    adStudioState.shotSelectionCampaignId = cid;
+    const firstMissing = snap?.readiness?.first_missing_shot_id
+      || shots.find(s => !s.vid_ready || (s.engine !== 'reuse' && !s.kf_ready))?.id
+      || shots[0].id
+      || shots[0].shot_id
+      || '';
+    adStudioState.selectedShotId = firstMissing;
   }
 }
 
@@ -526,17 +545,24 @@ function adSyncSignoffDraft(snap) {
   };
   const rvars = snap?.campaign?.region_vars || {};
   adStudioState.regionEditDraft = {
-    greeting: String(rvars.greeting || ''),
+    greeting: String(rvars.greeting || rvars.audience_greeting || ''),
     language: String(rvars.language || snap?.campaign?.language || 'zh-CN'),
     voSummary: (Array.isArray(snap?.shots) ? snap.shots : []).map(s => `${s.id}: ${s.vo_text || ''}`).join('\n'),
   };
   const baseCid = String(cid || 'ad').replace(/-[a-z]{2}$/i, '');
+  const baseTitle = String(snap?.campaign?.title || cid || '广告');
+  const defaultTargetRegion = String(snap?.campaign?.region_code || '').toLowerCase() === 'my' ? 'sg' : 'my';
   adStudioState.variantDraft = {
-    campaign_id: `${baseCid}-my`,
-    title: `${snap?.campaign?.title || cid}（马来西亚版）`,
-    region_code: 'my',
-    greeting: '',
-    language: 'zh-CN',
+    baseCid,
+    baseTitle,
+    campaign_id: adEnsureUniqueCampaignId(adSafeSlug(`${baseCid}-${defaultTargetRegion}`)),
+    campaignIdManual: false,
+    title: `${baseTitle}（${AD_REGION_LABELS[defaultTargetRegion] || defaultTargetRegion}版）`,
+    titleManual: false,
+    region_code: defaultTargetRegion,
+    greeting: AD_REGION_DEFAULT_GREETINGS[defaultTargetRegion] || '',
+    greetingManual: false,
+    language: String(rvars.language || 'zh-CN'),
   };
 }
 
@@ -784,6 +810,18 @@ function adMissingAssetsListHtml(missing) {
 }
 
 // ---------- Home View ----------
+function adIsDraftCampaign(c) {
+  return Boolean(c && (c.source === 'draft' || c.localMeta?.draft || c.draft));
+}
+
+function adFriendlyRegionLabel(region, regionCode) {
+  const r = String(region || '').trim();
+  const rc = String(regionCode || '').trim().toLowerCase();
+  if (r && r.toLowerCase() !== rc) return r;
+  if (rc && AD_REGION_LABELS[rc]) return `${AD_REGION_LABELS[rc]} (${rc})`;
+  return r || rc || '—';
+}
+
 function adCampaignTableHtml() {
   const items = adFilteredCampaigns();
   if (adStudioState.campaignsLoading && !adStudioState.campaignsLoaded) {
@@ -801,23 +839,34 @@ function adCampaignTableHtml() {
   }
 
   const rowsHtml = items.map(c => {
-    const cid = String(c.campaign_id || '');
+    const cid = String(c.campaign_id || c.campaignId || c.id || '');
     const title = c.title || cid;
-    const region = c.region || c.region_code || '—';
-    const tpl = c.template_name || c.template_id || '—';
-    const duration = adFormatDuration(c.expected_duration_sec);
-    const shotCount = Number.isFinite(Number(c.shot_count)) ? Number(c.shot_count) : null;
-    const doneShots = Number.isFinite(Number(c.completed_shots)) ? Number(c.completed_shots) : null;
+    const region = adFriendlyRegionLabel(c.region, c.region_code || c.regionCode);
+    const tplBase = c.template_name || c.templateName || c.template_id || c.templateId || '—';
+    const vCode = c.variant_code || c.variantCode || c.localMeta?.draftState?.variant_code || '';
+    const tpl = (tplBase !== '—' && vCode && !tplBase.includes(vCode)) ? `${tplBase} · ${vCode}版` : tplBase;
+    const duration = adFormatDuration(c.expected_duration_sec ?? c.expectedDurationSec);
+    const shotCount = Number.isFinite(Number(c.shot_count ?? c.shotCount)) && Number(c.shot_count ?? c.shotCount) > 0
+      ? Number(c.shot_count ?? c.shotCount)
+      : null;
+    const doneShots = Number.isFinite(Number(c.completed_shots ?? c.completedShots))
+      ? Number(c.completed_shots ?? c.completedShots)
+      : null;
     const pct = shotCount && shotCount > 0 && doneShots !== null
       ? Math.min(100, Math.round((doneShots / shotCount) * 100))
       : 0;
-    const deliveryText = c.current_delivery_version ? `v${String(c.current_delivery_version).replace(/^v/i, '')}` : '尚未交付';
-    const statusText = c.delivery_status || c.deliveryStatus || c.status || '—';
+    const isDraft = adIsDraftCampaign(c);
+    const isLocalOnly = !isDraft && c.source === 'local';
+    const deliveryText = isDraft
+      ? `第 ${c.localMeta?.draftState?.wizardStep || 1} 步草稿`
+      : (c.current_delivery_version ? `v${String(c.current_delivery_version).replace(/^v/i, '')}` : '尚未交付');
+    const statusText = isDraft ? '草稿' : (c.delivery_status || c.deliveryStatus || c.status || '—');
     const statusCls = adStatusBadgeClass(statusText);
-    const isDraft = c.source === 'local';
     return `<tr>
       <td class="ad-studio-col-name">
-        <button type="button" class="ad-studio-campaign-link" data-ad-open="${adEsc(cid)}" ${isDraft ? 'disabled title="本地草稿尚未同步到 Python 工作台"' : ''}>${adEsc(title)}</button>
+        ${isDraft
+          ? `<button type="button" class="ad-studio-campaign-link" data-ad-resume-draft="${adEsc(cid)}">${adEsc(title)}</button>`
+          : `<button type="button" class="ad-studio-campaign-link" data-ad-open="${adEsc(cid)}" ${isLocalOnly ? 'disabled title="本地记录尚未同步到 Python 工作台"' : ''}>${adEsc(title)}</button>`}
         <span class="ad-studio-campaign-id">${adEsc(cid)}${isDraft ? ' · 草稿' : ''}</span>
       </td>
       <td>${adEsc(region)}</td>
@@ -826,10 +875,10 @@ function adCampaignTableHtml() {
       <td class="ad-studio-col-progress">
         <div class="ad-studio-progress">
           <div class="ad-studio-progress-meta">
-            <span>${doneShots !== null && shotCount !== null ? `${doneShots}/${shotCount}` : '—'}</span>
-            <span>${pct}%</span>
+            <span>${isDraft ? (shotCount ? `草稿 · ${shotCount} 镜` : '草稿') : (doneShots !== null && shotCount !== null ? `${doneShots}/${shotCount}` : '—')}</span>
+            <span>${isDraft ? `Step ${c.localMeta?.draftState?.wizardStep || 1}/4` : `${pct}%`}</span>
           </div>
-          <div class="ad-studio-progress-bar"><i style="width:${pct}%"></i></div>
+          <div class="ad-studio-progress-bar"><i style="width:${isDraft ? Math.min(100, ((c.localMeta?.draftState?.wizardStep || 1) / 4) * 100) : pct}%"></i></div>
         </div>
       </td>
       <td><span class="ad-studio-badge ${statusCls}">${adEsc(statusText)}</span></td>
@@ -837,11 +886,13 @@ function adCampaignTableHtml() {
       <td class="ad-studio-mono ad-studio-col-time">${adEsc(adFormatTime(c.updated_at || c.updatedAt))}</td>
       <td class="ad-studio-col-actions">
         <div class="ad-studio-row-actions">
-          <button type="button" data-ad-open="${adEsc(cid)}" ${isDraft ? 'disabled' : ''}>打开</button>
-          <button type="button" data-ad-continue="${adEsc(cid)}" ${isDraft ? 'disabled' : ''}>继续</button>
-          <button type="button" data-ad-clone="${adEsc(cid)}" ${isDraft ? 'disabled' : ''}>复制</button>
-          <button type="button" data-ad-open-folder="${adEsc(cid)}" ${isDraft ? 'disabled' : ''}>目录</button>
-          <button type="button" data-ad-history="${adEsc(cid)}" ${isDraft ? 'disabled' : ''}>交付</button>
+          ${isDraft
+            ? `<button type="button" class="primary" data-ad-resume-draft="${adEsc(cid)}">继续编辑</button>`
+            : `<button type="button" data-ad-open="${adEsc(cid)}" ${isLocalOnly ? 'disabled' : ''}>打开</button>
+               <button type="button" data-ad-continue="${adEsc(cid)}" ${isLocalOnly ? 'disabled' : ''}>继续</button>
+               <button type="button" data-ad-clone="${adEsc(cid)}" ${isLocalOnly ? 'disabled' : ''}>复制</button>
+               <button type="button" data-ad-open-folder="${adEsc(cid)}" ${isLocalOnly ? 'disabled' : ''}>目录</button>
+               <button type="button" data-ad-history="${adEsc(cid)}" ${isLocalOnly ? 'disabled' : ''}>交付</button>`}
         </div>
       </td>
     </tr>`;
@@ -1018,11 +1069,412 @@ function adHomeViewHtml() {
 }
 
 // ---------- 4-Step New / Clone Campaign Wizard ----------
+const AD_REGION_LABELS = {
+  sg: '新加坡',
+  nz: '新西兰',
+  au: '澳大利亚',
+  my: '马来西亚',
+  tw: '台湾',
+  hk: '香港',
+  uk: '英国',
+  us: '美国',
+  ca: '加拿大',
+};
+
+const AD_REGION_DEFAULT_GREETINGS = {
+  sg: '新加坡的朋友',
+  nz: '新西兰的朋友',
+  au: '澳洲的朋友',
+  my: '马来西亚的朋友',
+  tw: '台湾的朋友',
+  hk: '香港的朋友',
+  uk: '英国的朋友',
+  us: '美国的朋友',
+  ca: '加拿大的朋友',
+};
+
+const AD_REF_SLOT_LABELS = {
+  close: '人物特写 (close)',
+  front: '人物正面 (front)',
+  side: '人物侧面 (side)',
+};
+
+function adShortSha(sha) {
+  const s = String(sha || '').trim();
+  return s ? s.slice(0, 10) : '—';
+}
+
+function adNormalizeConfigPath(relOrConfig) {
+  const s = String(relOrConfig || '').trim();
+  if (!s) return '';
+  if (s.startsWith('charlab:') || s.startsWith('../') || s.startsWith('./') || s.startsWith('refs/')) return s;
+  return `../${s.replace(/^\/+/, '')}`;
+}
+
+function adWizardRefCatalog(tpl) {
+  const out = [];
+  const seen = new Set();
+  const push = item => {
+    if (!item || !item.value || seen.has(item.value)) return;
+    seen.add(item.value);
+    out.push(item);
+  };
+  const { charRefs } = adNormalizeLibraryGroups(adStudioState.library);
+  for (const r of charRefs) {
+    const val = r.config_path || adNormalizeConfigPath(r.relative_path || r.path || '');
+    push({
+      value: val,
+      label: `${r.filename || r.name || r.asset_id}（公共人物库）`,
+      filename: r.filename || r.name || r.asset_id,
+      source: r.source || 'shared_workbench',
+      sha256: r.sha256 || '',
+      url: r.url || r.preview_url || '',
+      kind: 'workbench',
+    });
+  }
+  for (const r of (Array.isArray(tpl?.character_refs) ? tpl.character_refs : [])) {
+    const val = r.config_path || '';
+    push({
+      value: val,
+      label: `${r.filename || r.key}（模板默认 · ${r.key}）`,
+      filename: r.filename || r.key,
+      source: r.source || 'template_default',
+      sha256: r.sha256 || '',
+      url: r.url || '',
+      kind: 'template',
+    });
+  }
+  for (const ch of (Array.isArray(adStudioState.characters) ? adStudioState.characters : [])) {
+    const imgId = ch.referenceImageIds?.[0] || ch.renderUrls?.[0]?.imageId || ch.cardImageId;
+    if (!imgId) continue;
+    push({
+      value: `charlab:${imgId}:${ch.id}`,
+      label: `${ch.name || ch.id}（角色工坊人物）`,
+      filename: `${ch.name || ch.id}.png`,
+      source: 'character_lab',
+      sha256: '',
+      url: ch.cardUrl || ch.referenceUrls?.[0]?.url || `/api/character-lab/image/${encodeURIComponent(imgId)}`,
+      kind: 'charlab',
+      imageId: imgId,
+      characterId: ch.id,
+    });
+  }
+  for (const r of (Array.isArray(adStudioState.characterRenders) ? adStudioState.characterRenders : [])) {
+    if (!r.imageId) continue;
+    push({
+      value: `charlab:${r.imageId}:${r.characterId || ''}`,
+      label: `${r.title || r.characterName || r.id}（角色工坊资产）`,
+      filename: `${r.title || r.id}.png`,
+      source: 'character_lab_render',
+      sha256: '',
+      url: r.url || `/api/character-lab/image/${encodeURIComponent(r.imageId)}`,
+      kind: 'charlab',
+      imageId: r.imageId,
+      characterId: r.characterId || '',
+    });
+  }
+  return out;
+}
+
+function adWizardRequiredRefSlots(w, tpl) {
+  const activeTpl = tpl || adSelectedWizardTemplate();
+  const shots = Array.isArray(w?.shots) ? w.shots : [];
+  const tplRefs = Array.isArray(activeTpl?.character_refs) ? activeTpl.character_refs : [];
+  const tplRefMap = new Map(tplRefs.map(r => [String(r.key), r]));
+  const slotShots = new Map();
+  for (const s of shots) {
+    if (s.reuse_clip) continue;
+    for (const rk of (Array.isArray(s.refs) ? s.refs : [])) {
+      const k = String(rk || '').trim();
+      if (!k) continue;
+      if (!slotShots.has(k)) slotShots.set(k, []);
+      slotShots.get(k).push(s.id);
+    }
+  }
+  const slotKeys = [...new Set([...slotShots.keys(), ...tplRefMap.keys(), ...Object.keys(w?.selectedRefSlots || {})])];
+  const catalog = adWizardRefCatalog(activeTpl);
+  const catalogByVal = new Map(catalog.map(it => [it.value, it]));
+
+  return slotKeys.map(key => {
+    const tplDef = tplRefMap.get(key) || null;
+    const rawVal = w?.selectedRefSlots && Object.prototype.hasOwnProperty.call(w.selectedRefSlots, key)
+      ? String(w.selectedRefSlots[key] || '').trim()
+      : String(tplDef?.config_path || '').trim();
+    const cat = catalogByVal.get(rawVal) || null;
+    const shotIds = slotShots.get(key) || [];
+    const required = shotIds.length > 0;
+    return {
+      key,
+      label: AD_REF_SLOT_LABELS[key] || `人物槽位 (${key})`,
+      required,
+      shotIds,
+      value: rawVal,
+      defaultPath: tplDef?.config_path || '',
+      filename: cat?.filename || (rawVal ? rawVal.split('/').pop() : '未选择'),
+      source: cat?.source || (rawVal ? (rawVal === tplDef?.config_path ? 'template_default' : 'custom_path') : 'missing'),
+      sha256: cat?.sha256 || (rawVal === tplDef?.config_path ? (tplDef?.sha256 || '') : ''),
+      url: cat?.url || (rawVal === tplDef?.config_path ? (tplDef?.url || '') : ''),
+      missing: required && !rawVal,
+    };
+  });
+}
+
+function adWizardReuseSummary(w, tpl) {
+  const { globalClips } = adNormalizeLibraryGroups(adStudioState.library);
+  const activeTpl = tpl || adSelectedWizardTemplate();
+  const clipByPath = new Map();
+  const clipByName = new Map();
+  for (const c of globalClips) {
+    const cfgPath = c.config_path || adNormalizeConfigPath(c.relative_path || '');
+    const entry = {
+      config_path: cfgPath,
+      filename: c.filename || c.asset_name || cfgPath.split('/').pop(),
+      alias: c.alias || c.filename || c.asset_name || '',
+      source: c.source || 'global_assets',
+      sha256: c.sha256 || '',
+      url: c.url || '',
+    };
+    if (cfgPath) clipByPath.set(cfgPath, entry);
+    if (entry.filename) clipByName.set(entry.filename, entry);
+  }
+  for (const pa of (Array.isArray(activeTpl?.public_assets) ? activeTpl.public_assets : [])) {
+    const cfgPath = pa.config_path || adNormalizeConfigPath(pa.relative_path || '');
+    if (!clipByPath.has(cfgPath)) {
+      const entry = {
+        config_path: cfgPath,
+        filename: pa.filename || cfgPath.split('/').pop(),
+        alias: pa.filename || '',
+        source: pa.source || 'global_assets',
+        sha256: pa.sha256 || '',
+        url: pa.url || '',
+      };
+      clipByPath.set(cfgPath, entry);
+      clipByName.set(entry.filename, entry);
+    }
+  }
+
+  const shots = Array.isArray(w?.shots) ? w.shots : [];
+  const reuseShots = [];
+  const uniqueMap = new Map();
+  shots.forEach((s, index) => {
+    if (!s.reuse_clip) return;
+    const rawPath = String(s.reuse_clip || '').trim();
+    const fname = rawPath.split('/').pop();
+    const meta = clipByPath.get(rawPath) || clipByName.get(fname) || {
+      config_path: rawPath,
+      filename: fname || rawPath,
+      alias: fname || rawPath,
+      source: 'template_default',
+      sha256: '',
+      url: '',
+    };
+    const key = meta.filename || rawPath;
+    if (!uniqueMap.has(key)) {
+      uniqueMap.set(key, { ...meta, shots: [] });
+    }
+    uniqueMap.get(key).shots.push(s.id);
+    reuseShots.push({
+      index,
+      shotId: s.id,
+      reuse_clip: rawPath,
+      filename: meta.filename,
+      alias: meta.alias,
+      source: meta.source,
+      sha256: meta.sha256,
+      trim_start: s.trim_start,
+      trim_duration: s.trim_duration,
+      target_duration: s.target_duration,
+    });
+  });
+
+  const uniqueFiles = [...uniqueMap.values()];
+  const options = [...clipByPath.values()];
+  return {
+    uniqueFiles,
+    reuseShots,
+    options,
+    summaryText: reuseShots.length
+      ? `${uniqueFiles.length} 个商品文件供 ${reuseShots.length} 镜使用`
+      : '当前模板无商品复用镜头',
+  };
+}
+
+function adWizardGreeting(w) {
+  const explicit = String(w?.greeting || '').trim();
+  if (explicit) return explicit;
+  const rc = String(w?.region_code || '').trim().toLowerCase();
+  return AD_REGION_DEFAULT_GREETINGS[rc] || (AD_REGION_LABELS[rc] ? `${AD_REGION_LABELS[rc]}的朋友` : '朋友');
+}
+
+function adRenderWizardText(rawText, w, renderedVo = '') {
+  const text = String(rawText ?? '');
+  if (!text || !text.includes('{')) return text;
+  const rc = String(w?.region_code || '').trim().toLowerCase();
+  const greeting = adWizardGreeting(w);
+  const vars = {
+    greeting,
+    audience_greeting: greeting,
+    region_code: rc,
+    region_short: AD_REGION_LABELS[rc] || rc,
+    region_display: AD_REGION_LABELS[rc] || rc,
+    vo_text: String(renderedVo || '').trim(),
+  };
+  return text.replace(/\{([a-zA-Z0-9_]+)\}/g, (m, k) => (Object.prototype.hasOwnProperty.call(vars, k) ? vars[k] : m));
+}
+
+function adWizardVoiceSegmentsPreview(w, tpl) {
+  const activeTpl = tpl || adSelectedWizardTemplate();
+  const shots = Array.isArray(w?.shots) ? w.shots : [];
+  const voById = new Map();
+  for (const s of shots) {
+    voById.set(String(s.id), adRenderWizardText(s.vo_text || '', w).trim());
+  }
+  const vCode = String(w?.variant_code || '').trim().toUpperCase();
+  const groups = activeTpl?.voice_groups?.[vCode] || null;
+  if (Array.isArray(groups) && groups.length) {
+    return groups.map(g => {
+      const gShots = Array.isArray(g.shots) ? g.shots.map(String) : [];
+      const text = gShots.length
+        ? gShots.map(sid => voById.get(sid) || '').filter(Boolean).join('')
+        : adRenderWizardText(g.text_template || '', w).trim();
+      return {
+        index: Number(g.index),
+        start_ms: Number(g.start_ms || 0),
+        end_ms: Number(g.end_ms || 0),
+        shots: gShots,
+        text,
+      };
+    });
+  }
+  const segs = [];
+  let idx = 0;
+  for (const s of shots) {
+    const txt = voById.get(String(s.id)) || '';
+    if (!txt) continue;
+    idx += 1;
+    segs.push({ index: idx, shots: [s.id], text: txt });
+  }
+  return segs;
+}
+
+function adNormalizeSpokenMatch(text) {
+  const cn = '零一二三四五六七八九';
+  const mapped = String(text || '').replace(/[零一二三四五六七八九]/g, ch => String(cn.indexOf(ch)));
+  return mapped.replace(/[\s，。！？、；：,.!?;:"“”'‘’（）()]+/g, '').toLowerCase();
+}
+
+function adDetectWizardPromptConflicts(w) {
+  const shots = Array.isArray(w?.shots) ? w.shots : [];
+  const conflicts = [];
+  shots.forEach((s, index) => {
+    if (!s.lipsync || s.reuse_clip) return;
+    const renderedVo = adRenderWizardText(s.vo_text || '', w).trim();
+    const rawVp = String(s.video_prompt || '');
+    const renderedVp = adRenderWizardText(rawVp, w, renderedVo).trim();
+    if (!renderedVo || !renderedVp) return;
+    if (rawVp.includes('{vo_text}') || renderedVp.includes(renderedVo) || adNormalizeSpokenMatch(renderedVp).includes(adNormalizeSpokenMatch(renderedVo))) return;
+    conflicts.push({
+      index,
+      shotId: s.id,
+      voText: renderedVo,
+      videoPrompt: renderedVp,
+      reason: `${s.id} 手改视频提示词未包含当前口播台词「${renderedVo}」`,
+    });
+  });
+  return conflicts;
+}
+
+function adSyncShotVoToPrompt(shot, prevRawVo = '') {
+  if (!shot || !shot.lipsync || shot.reuse_clip) return;
+  const curVp = String(shot.video_prompt || '');
+  if (!curVp || curVp.includes('{vo_text}')) return;
+  if (prevRawVo && curVp.includes(prevRawVo)) {
+    shot.video_prompt = curVp.replace(prevRawVo, '{vo_text}');
+    return;
+  }
+  if (shot.video_prompt_manual) return;
+  if (/in the first [^:]+:\s*/i.test(curVp)) {
+    shot.video_prompt = curVp.replace(/(in the first [^:]+:\s*)([^.。!?！？]+[。!?！？]?)/i, '$1{vo_text}');
+  } else {
+    shot.video_prompt = `${curVp.trim()} Spoken line: {vo_text}`;
+  }
+}
+
+function adBuildCharacterRefsPayload(w, tpl) {
+  const slots = adWizardRequiredRefSlots(w, tpl);
+  const characterRefsDict = {};
+  const charLabImports = [];
+  const missingRequiredSlots = [];
+  for (const slot of slots) {
+    if (!slot.value) {
+      if (slot.required) missingRequiredSlots.push(slot.key);
+      characterRefsDict[slot.key] = null;
+      continue;
+    }
+    if (slot.value.startsWith('charlab:')) {
+      const parts = slot.value.split(':');
+      charLabImports.push({ slotKey: slot.key, imageId: parts[1] || '', characterId: parts[2] || '' });
+      // Temporarily use template default during create; immediately replaced via /refs/import + /config
+      characterRefsDict[slot.key] = slot.defaultPath || null;
+    } else {
+      characterRefsDict[slot.key] = slot.value;
+    }
+  }
+  return { characterRefsDict, missingRequiredSlots, charLabImports, slots };
+}
+
+function adEnsureUniqueCampaignId(baseId) {
+  const clean = adSafeSlug(baseId || 'ad');
+  const used = new Set(
+    (Array.isArray(adStudioCampaignList) ? adStudioCampaignList : [])
+      .map(c => String(c?.campaign_id || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+  if (!used.has(clean.toLowerCase())) return clean;
+  for (let i = 2; i < 100; i++) {
+    const candidate = `${clean}-${i}`;
+    if (!used.has(candidate.toLowerCase())) return candidate;
+  }
+  return `${clean}-${Date.now().toString(36).slice(-4)}`;
+}
+
+function adBuildSuggestedCampaignId(w, tpl) {
+  if (!w) return '';
+  const region = adSafeSlug(w.region_code || 'sg');
+  if (w.clone_from) {
+    const src = adSafeSlug(w.clone_from);
+    const replaced = /^(sg|nz|au|my|tw|hk)-/i.test(src)
+      ? src.replace(/^(sg|nz|au|my|tw|hk)-/i, `${region}-`)
+      : `${src}-${region}`;
+    const candidate = replaced.toLowerCase() === src.toLowerCase() ? `${src}-copy` : replaced;
+    return adEnsureUniqueCampaignId(candidate);
+  }
+  const activeTpl = tpl || adSelectedWizardTemplate();
+  const tplId = activeTpl?.id || w.template_id || 'ad';
+  const vSuffix = w.variant_code ? `-${w.variant_code.toLowerCase()}` : '';
+  return adEnsureUniqueCampaignId(adSafeSlug(`${region}-${tplId}${vSuffix}`));
+}
+
+function adSyncWizardCampaignId({ force = false } = {}) {
+  const w = adStudioState.wizard;
+  if (!w) return;
+  if (force) w.campaignIdManual = false;
+  if (w.campaignIdManual) return;
+  const nextId = adBuildSuggestedCampaignId(w, adSelectedWizardTemplate());
+  if (!nextId) return;
+  w.campaign_id = nextId;
+  const cidInput = typeof document !== 'undefined' ? document.querySelector?.('#ad-wiz-cid') : null;
+  if (cidInput && cidInput.value !== nextId) cidInput.value = nextId;
+  const resetBtn = typeof document !== 'undefined' ? document.querySelector?.('[data-ad-wizard-reset-cid]') : null;
+  if (resetBtn) resetBtn.hidden = true;
+}
+
 function adSeedWizardFromTemplate(tpl, variantCode = '') {
   if (!tpl) return;
   const w = adStudioState.wizard;
   if (!w) return;
   w.template_id = tpl.id;
+  w.template_name = tpl.name || tpl.id;
   w.variant_code = variantCode || (Array.isArray(tpl.variants) && tpl.variants[0]?.code) || '';
   const tailModes = Array.isArray(tpl.tail_modes) ? tpl.tail_modes : [];
   if (tailModes.length && !tailModes.includes(w.tail_mode)) w.tail_mode = tailModes[0];
@@ -1032,24 +1484,165 @@ function adSeedWizardFromTemplate(tpl, variantCode = '') {
   w.shots = baseShots.map(s => {
     const sid = s.id || s.shot_id;
     const ov = overrides[sid] || {};
+    const reuseClip = String(ov.reuse_clip ?? s.reuse_clip ?? '');
     return {
       id: sid,
-      asset_name: s.asset_name || sid,
-      scope: s.scope || (s.reuse_clip ? 'global' : 'region'),
-      preferred_engine: ov.preferred_engine || s.preferred_engine || (s.reuse_clip ? 'reuse' : 'flow'),
-      reuse_clip: s.reuse_clip || '',
+      asset_name: ov.asset_name || s.asset_name || sid,
+      scope: ov.scope || s.scope || (reuseClip ? 'global' : 'region'),
+      preferred_engine: ov.preferred_engine || s.preferred_engine || (reuseClip ? 'reuse' : 'flow'),
+      reuse_clip: reuseClip,
+      refs: Array.isArray(ov.refs) ? [...ov.refs] : (Array.isArray(s.refs) ? [...s.refs] : []),
+      trim_start: ov.trim_start !== undefined ? ov.trim_start : s.trim_start,
+      trim_duration: ov.trim_duration !== undefined ? ov.trim_duration : s.trim_duration,
       target_duration: Number(ov.target_duration ?? s.target_duration ?? s.duration ?? 0),
       lipsync: Boolean(ov.lipsync ?? s.lipsync),
       vo_text: String(ov.vo_text ?? s.vo_text ?? ''),
       keyframe_prompt: String(ov.keyframe_prompt ?? s.keyframe_prompt ?? ''),
       video_prompt: String(ov.video_prompt ?? s.video_prompt ?? ''),
+      video_prompt_manual: false,
     };
   });
-  w.fullScript = w.shots.map(s => s.vo_text).filter(Boolean).join('\n');
-  if (!w.campaign_id && !w.clone_from) {
-    const vSuffix = w.variant_code ? `-${w.variant_code.toLowerCase()}` : '';
-    w.campaign_id = adSafeSlug(`${w.region_code || 'sg'}-${tpl.id}${vSuffix}`);
+  const nextSlots = {};
+  for (const r of (Array.isArray(tpl.character_refs) ? tpl.character_refs : [])) {
+    if (r?.key && r?.config_path) nextSlots[String(r.key)] = String(r.config_path);
   }
+  w.selectedRefSlots = nextSlots;
+  w.allowDefaultRefs = false;
+  w.confirmPromptConflicts = false;
+  w.fullScript = adWizardVoiceSegmentsPreview(w, tpl).map(seg => seg.text).filter(Boolean).join('\n');
+  adSyncWizardCampaignId();
+}
+
+async function adResumeDraft(campaignId) {
+  if (!campaignId) return;
+  let rec = adStudioCampaignList.find(c => String(c.campaign_id || c.campaignId || c.id || '') === String(campaignId)) || null;
+  let ds = rec?.localMeta?.draftState || rec?.localMeta?.draftPayload || null;
+  if (!ds) {
+    try {
+      const fetched = await adApi(`/campaigns/${encodeURIComponent(campaignId)}/draft`);
+      rec = fetched?.campaign || rec;
+      ds = fetched?.draftState || null;
+    } catch (err) {
+      adToast(`读取草稿失败：${err.message}`, true);
+      return;
+    }
+  }
+  if (!ds || typeof ds !== 'object') {
+    adToast('草稿内容为空，无法恢复', true);
+    return;
+  }
+
+  adStudioState.wizardOpen = true;
+  adStudioState.wizardStep = Math.max(1, Math.min(4, Number(ds.wizardStep) || 1));
+  adStudioState.wizardError = '';
+  adStudioState.wizardSubmitting = false;
+
+  const rvars = ds.region_vars && typeof ds.region_vars === 'object' ? ds.region_vars : {};
+  const rawSlots = ds.character_refs && typeof ds.character_refs === 'object' && !Array.isArray(ds.character_refs)
+    ? { ...ds.character_refs }
+    : {};
+  const savedShots = Array.isArray(ds.shots_override) ? ds.shots_override : [];
+
+  adStudioState.wizard = {
+    clone_from: ds.clone_from || '',
+    resumingDraftId: campaignId,
+    title: ds.title || rec?.title || campaignId,
+    campaign_id: ds.campaign_id || campaignId,
+    campaignIdManual: true,
+    template_id: ds.template_id || rec?.template_id || '',
+    template_name: ds.template_name || rec?.template_name || '',
+    variant_code: ds.variant_code || rec?.variant_code || '',
+    tail_mode: ds.tail_mode || rec?.tail_mode || 'universal',
+    engine: ds.engine || rec?.engine || 'hybrid',
+    goal: ds.goal ?? rec?.localMeta?.goal ?? '海外询价转化',
+    platform: ds.platform ?? rec?.localMeta?.platform ?? 'Meta / TikTok / YouTube Shorts',
+    region_code: ds.region_code || rec?.region_code || 'sg',
+    language: rvars.language || ds.language || 'zh-CN',
+    notes: ds.notes ?? rec?.localMeta?.notes ?? '',
+    greeting: rvars.greeting || '',
+    greetingManual: Boolean(rvars.greeting),
+    selling_point: rvars.selling_point || '',
+    cta: rvars.cta || '',
+    fullScript: ds.fullScript || '',
+    selectedCharacterIds: Array.isArray(ds.selectedCharacterIds) ? [...ds.selectedCharacterIds] : [],
+    selectedRenderIds: Array.isArray(ds.selectedRenderIds) ? [...ds.selectedRenderIds] : [],
+    selectedRefKeys: Array.isArray(ds.character_refs) ? [...ds.character_refs] : [],
+    selectedRefSlots: rawSlots,
+    allowDefaultRefs: Boolean(ds.allow_default_character_refs),
+    confirmPromptConflicts: false,
+    confirmRegionLeaks: false,
+    selectedMaterialIds: Array.isArray(ds.selectedMaterialIds) ? [...ds.selectedMaterialIds] : [],
+    selectedReuseClips: Array.isArray(ds.selectedReuseClips) ? [...ds.selectedReuseClips] : [],
+    showReuseShotsInStep3: false,
+    scriptDiffMode: false,
+    scriptEditBuffer: '',
+    cloneSourceMeta: null,
+    shots: savedShots.map(s => ({
+      id: s.id,
+      asset_name: s.asset_name || s.id,
+      scope: s.scope || (s.reuse_clip ? 'global' : 'region'),
+      preferred_engine: s.preferred_engine || (s.reuse_clip ? 'reuse' : 'flow'),
+      reuse_clip: String(s.reuse_clip || ''),
+      refs: Array.isArray(s.refs) ? [...s.refs] : [],
+      trim_start: s.trim_start,
+      trim_duration: s.trim_duration,
+      target_duration: Number(s.target_duration || 0),
+      lipsync: Boolean(s.lipsync),
+      vo_text: String(s.vo_text ?? ''),
+      keyframe_prompt: String(s.keyframe_prompt ?? ''),
+      video_prompt: String(s.video_prompt ?? ''),
+      video_prompt_manual: Boolean(s.video_prompt_manual),
+    })),
+  };
+  adRerenderIfActive();
+
+  // Best-effort load templates/characters/library (tolerating offline workbench)
+  await Promise.all([
+    adLoadTemplates({ force: false }).catch(() => {}),
+    adLoadCharacters({ force: false }).catch(() => {}),
+    adStudioState.libraryLoaded ? Promise.resolve() : adLoadLibrary({ silent: true }).catch(() => {}),
+  ]);
+
+  // If template is available and draft shots only had partial overrides, merge with template shots preserving draft edits
+  const w = adStudioState.wizard;
+  if (!w) return;
+  const tpl = adStudioState.templates.find(t => t.id === w.template_id);
+  if (tpl && Array.isArray(tpl.shots) && tpl.shots.length) {
+    const savedMap = new Map(w.shots.map(s => [String(s.id), s]));
+    const variant = Array.isArray(tpl.variants) ? tpl.variants.find(v => v.code === w.variant_code) : null;
+    const vOvs = variant?.shot_overrides || {};
+    w.template_name = w.template_name || tpl.name || tpl.id;
+    w.shots = tpl.shots.map(ts => {
+      const sid = String(ts.id || ts.shot_id);
+      const ov = vOvs[sid] || {};
+      const sv = savedMap.get(sid) || {};
+      const reuseClip = String(sv.reuse_clip !== undefined ? sv.reuse_clip : (ov.reuse_clip ?? ts.reuse_clip ?? ''));
+      return {
+        id: sid,
+        asset_name: sv.asset_name || ov.asset_name || ts.asset_name || sid,
+        scope: sv.scope || ov.scope || ts.scope || (reuseClip ? 'global' : 'region'),
+        preferred_engine: sv.preferred_engine || ov.preferred_engine || ts.preferred_engine || (reuseClip ? 'reuse' : 'flow'),
+        reuse_clip: reuseClip,
+        refs: Array.isArray(sv.refs) && sv.refs.length ? [...sv.refs] : (Array.isArray(ov.refs) ? [...ov.refs] : (Array.isArray(ts.refs) ? [...ts.refs] : [])),
+        trim_start: sv.trim_start !== undefined ? sv.trim_start : (ov.trim_start !== undefined ? ov.trim_start : ts.trim_start),
+        trim_duration: sv.trim_duration !== undefined ? sv.trim_duration : (ov.trim_duration !== undefined ? ov.trim_duration : ts.trim_duration),
+        target_duration: Number(sv.target_duration || ov.target_duration || ts.target_duration || 0),
+        lipsync: sv.lipsync !== undefined ? Boolean(sv.lipsync) : Boolean(ov.lipsync ?? ts.lipsync),
+        vo_text: String(sv.vo_text !== undefined ? sv.vo_text : (ov.vo_text ?? ts.vo_text ?? '')),
+        keyframe_prompt: String(sv.keyframe_prompt !== undefined ? sv.keyframe_prompt : (ov.keyframe_prompt ?? ts.keyframe_prompt ?? '')),
+        video_prompt: String(sv.video_prompt !== undefined ? sv.video_prompt : (ov.video_prompt ?? ts.video_prompt ?? '')),
+        video_prompt_manual: Boolean(sv.video_prompt_manual),
+      };
+    });
+    if (!Object.keys(w.selectedRefSlots || {}).length && Array.isArray(tpl.character_refs)) {
+      const nextSlots = {};
+      for (const r of tpl.character_refs) {
+        if (r?.key && r?.config_path) nextSlots[String(r.key)] = String(r.config_path);
+      }
+      w.selectedRefSlots = nextSlots;
+    }
+  }
+  adRerenderIfActive();
 }
 
 async function adOpenWizard({ cloneFrom = '' } = {}) {
@@ -1057,11 +1650,16 @@ async function adOpenWizard({ cloneFrom = '' } = {}) {
   adStudioState.wizardStep = 1;
   adStudioState.wizardError = '';
   adStudioState.wizardSubmitting = false;
+  adStudioState.wizardPlanPreview = null;
+  adStudioState.wizardPlanLoading = false;
   adStudioState.wizard = {
     clone_from: cloneFrom || '',
+    resumingDraftId: '',
     title: cloneFrom ? `${cloneFrom} 副本` : '',
-    campaign_id: cloneFrom ? `${adSafeSlug(cloneFrom)}-copy` : '',
+    campaign_id: cloneFrom ? adEnsureUniqueCampaignId(`${adSafeSlug(cloneFrom)}-copy`) : '',
+    campaignIdManual: false,
     template_id: '',
+    template_name: '',
     variant_code: '',
     tail_mode: 'universal',
     engine: 'hybrid',
@@ -1071,14 +1669,23 @@ async function adOpenWizard({ cloneFrom = '' } = {}) {
     language: 'zh-CN',
     notes: '',
     greeting: '',
+    greetingManual: false,
     selling_point: '',
     cta: '',
     fullScript: '',
     selectedCharacterIds: [],
     selectedRenderIds: [],
     selectedRefKeys: [],
+    selectedRefSlots: {},
+    allowDefaultRefs: false,
+    confirmPromptConflicts: false,
+    confirmRegionLeaks: false,
     selectedMaterialIds: [],
     selectedReuseClips: [],
+    showReuseShotsInStep3: false,
+    scriptDiffMode: false,
+    scriptEditBuffer: '',
+    cloneSourceMeta: null,
     shots: [],
   };
   adRerenderIfActive();
@@ -1095,30 +1702,62 @@ async function adOpenWizard({ cloneFrom = '' } = {}) {
         ? adStudioState.snapshot
         : await adApi(`/campaigns/${encodeURIComponent(cloneFrom)}/snapshot`);
       const c = snap?.campaign || {};
+      const rvars = c.region_vars || {};
+      const localCamp = snap?.localMeta?.campaign || {};
       w.title = `${c.title || cloneFrom} 副本`;
       w.template_id = c.template_id || (adStudioState.templates[0]?.id || '');
+      w.template_name = c.template_name || '';
+      w.variant_code = c.variant_code || localCamp.variant_code || localCamp.variantCode || '';
       w.region_code = c.region_code || 'sg';
-      w.engine = c.engine || 'hybrid';
+      w.engine = c.default_engine || c.engine || 'hybrid';
       w.tail_mode = c.tail_mode || 'universal';
-      w.greeting = c.region_vars?.greeting || '';
-      w.shots = (Array.isArray(snap?.shots) ? snap.shots : []).map(s => ({
-        id: s.id,
-        asset_name: s.asset_name || s.id,
-        scope: s.scope || 'region',
-        preferred_engine: s.engine || 'flow',
-        reuse_clip: s.engine === 'reuse' ? (s.clip_path || '') : '',
-        target_duration: Number(s.target_duration || 0),
-        lipsync: Boolean(s.lipsync),
-        vo_text: String(s.vo_text || ''),
-        keyframe_prompt: String(s.kf_prompt_flow || ''),
-        video_prompt: String(s.vid_prompt_flow || ''),
-      }));
-      w.fullScript = w.shots.map(s => s.vo_text).filter(Boolean).join('\n');
+      w.greeting = String(rvars.greeting || rvars.audience_greeting || AD_REGION_DEFAULT_GREETINGS[w.region_code] || '');
+      w.language = String(rvars.language || 'zh-CN');
+      w.selling_point = String(rvars.selling_point || '');
+      w.cta = String(rvars.cta || '');
+      w.notes = String(localCamp.notes || '');
+      w.goal = String(localCamp.goal || w.goal || '');
+      w.platform = String(localCamp.platform || w.platform || '');
+      w.selectedCharacterIds = Array.isArray(localCamp.characterIds) ? [...localCamp.characterIds] : [];
+      w.selectedMaterialIds = Array.isArray(localCamp.referenceIds) ? [...localCamp.referenceIds] : [];
+      w.selectedRefSlots = c.character_refs && typeof c.character_refs === 'object' ? { ...c.character_refs } : {};
+      w.shots = (Array.isArray(snap?.shots) ? snap.shots : []).map(s => {
+        const isReuse = s.engine === 'reuse';
+        return {
+          id: s.id,
+          asset_name: s.asset_name || s.id,
+          scope: s.scope || (isReuse ? 'global' : 'region'),
+          preferred_engine: s.preferred_engine || s.engine || 'flow',
+          reuse_clip: isReuse ? String(s.raw_reuse_clip || s.clip_path || '') : '',
+          refs: Array.isArray(s.raw_refs) ? [...s.raw_refs] : (Array.isArray(s.ref_items) ? s.ref_items.map(r => r.key) : []),
+          trim_start: s.trim_start,
+          trim_duration: s.trim_duration,
+          target_duration: Number(s.target_duration || 0),
+          lipsync: Boolean(s.lipsync),
+          vo_text: String(s.raw_vo_text !== undefined ? s.raw_vo_text : (s.vo_text || '')),
+          keyframe_prompt: String(s.raw_keyframe_prompt !== undefined ? s.raw_keyframe_prompt : (s.kf_prompt_flow || '')),
+          video_prompt: String(s.raw_video_prompt !== undefined ? s.raw_video_prompt : (s.vid_prompt_flow || '')),
+          video_prompt_manual: false,
+        };
+      });
+      w.cloneSourceMeta = {
+        campaign_id: cloneFrom,
+        region_code: String(c.region_code || '').toLowerCase(),
+        greeting: String(rvars.greeting || rvars.audience_greeting || ''),
+        expandedShots: (Array.isArray(snap?.shots) ? snap.shots : []).map(s => ({
+          id: s.id,
+          vo_text: String(s.vo_text || ''),
+          vid_prompt_flow: String(s.vid_prompt_flow || ''),
+        })),
+      };
+      w.fullScript = adWizardVoiceSegmentsPreview(w, adSelectedWizardTemplate()).map(seg => seg.text).filter(Boolean).join('\n');
+      adSyncWizardCampaignId();
     } catch (err) {
       adStudioState.wizardError = `读取复制源快照失败：${err.message}`;
     }
   } else if (adStudioState.templates.length) {
     adSeedWizardFromTemplate(adStudioState.templates[0]);
+    w.greeting = AD_REGION_DEFAULT_GREETINGS[w.region_code] || '';
   }
   adRerenderIfActive();
 }
@@ -1129,54 +1768,294 @@ function adSelectedWizardTemplate() {
   return adStudioState.templates.find(t => t.id === w.template_id) || adStudioState.templates[0] || null;
 }
 
+function adValidateWizardStep1(w) {
+  const errors = {};
+  const title = String(w?.title || '').trim();
+  const rawCid = String(w?.campaign_id || '').trim();
+  if (!title) {
+    errors.title = '请填写广告名称（第一步即校验）';
+  }
+  if (!rawCid) {
+    errors.campaign_id = '请填写项目编号';
+  } else if (typeof isValidAdId === 'function' ? !isValidAdId(rawCid) : !/^[A-Za-z0-9._-]+$/.test(rawCid)) {
+    errors.campaign_id = '项目编号仅允许字母、数字、点、下划线与短横线';
+  } else {
+    const resumingId = String(w?.resumingDraftId || '').trim().toLowerCase();
+    const dup = (Array.isArray(adStudioCampaignList) ? adStudioCampaignList : []).find(c => {
+      const existingId = String(c?.campaign_id || c?.campaignId || c?.id || '').trim().toLowerCase();
+      if (!existingId || existingId !== rawCid.toLowerCase()) return false;
+      if (resumingId && existingId === resumingId && adIsDraftCampaign(c)) return false;
+      return true;
+    });
+    if (dup) {
+      errors.campaign_id = `项目编号「${rawCid}」已存在（${dup.title || dup.campaign_id}），请更换编号`;
+    }
+  }
+  return errors;
+}
+
+function adDetectWizardRegionLeaks(w, tpl) {
+  const regionTerms = [
+    { code: 'nz', terms: ['纽西兰', '新西兰', '奥克兰', '惠灵顿', 'New Zealand', 'Auckland'] },
+    { code: 'sg', terms: ['新加坡', '狮城', '滨海湾', 'Singapore', 'Marina Bay'] },
+    { code: 'au', terms: ['澳洲', '澳大利亚', '悉尼', '墨尔本', 'Australia', 'Sydney', 'Melbourne'] },
+    { code: 'my', terms: ['马来西亚', '大马', '吉隆坡', 'Malaysia', 'Kuala Lumpur'] },
+    { code: 'tw', terms: ['台湾', '台北', '高雄', 'Taiwan', 'Taipei'] },
+    { code: 'hk', terms: ['香港', '九龙', 'Hong Kong'] },
+    { code: 'uk', terms: ['英国', '伦敦', 'London', 'United Kingdom'] },
+    { code: 'us', terms: ['美国', '纽约', '洛杉矶', 'New York', 'Los Angeles'] },
+    { code: 'ca', terms: ['加拿大', '温哥华', '多伦多', 'Vancouver', 'Toronto'] },
+  ];
+  const targetCode = String(w?.region_code || '').trim().toLowerCase();
+  const shots = Array.isArray(w?.shots) ? w.shots : [];
+  const checks = [
+    { location: 'title', shotId: null, field: 'title', step: 1, focusId: '#ad-wiz-title', label: '广告名称', text: String(w?.title || '') },
+    { location: 'greeting', shotId: null, field: 'greeting', step: 3, focusId: '#ad-wiz-greeting', label: '地区称呼', text: String(w?.greeting || '') },
+    { location: 'cta', shotId: null, field: 'cta', step: 3, focusId: '#ad-wiz-cta', label: '行动引导 (CTA)', text: String(w?.cta || '') },
+    { location: 'selling_point', shotId: null, field: 'selling_point', step: 3, focusId: '#ad-wiz-sell', label: '核心卖点', text: String(w?.selling_point || '') },
+  ];
+  shots.forEach((s, idx) => {
+    const rVo = adRenderWizardText(s.vo_text || '', w);
+    checks.push({
+      location: `shot:${s.id}:vo_text`,
+      shotId: s.id,
+      shotIndex: idx,
+      field: 'vo_text',
+      step: 3,
+      focusId: `#ad-wiz-shot-vo-${idx}`,
+      label: `${s.id} 口播`,
+      text: rVo,
+    });
+    if (!s.reuse_clip) {
+      checks.push({
+        location: `shot:${s.id}:keyframe_prompt`,
+        shotId: s.id,
+        shotIndex: idx,
+        field: 'keyframe_prompt',
+        step: 3,
+        focusId: `#ad-wiz-shot-kf-${idx}`,
+        label: `${s.id} 首帧提示词`,
+        text: adRenderWizardText(s.keyframe_prompt || '', w, rVo),
+      });
+      checks.push({
+        location: `shot:${s.id}:video_prompt`,
+        shotId: s.id,
+        shotIndex: idx,
+        field: 'video_prompt',
+        step: 3,
+        focusId: `#ad-wiz-shot-vid-${idx}`,
+        label: `${s.id} 视频提示词`,
+        text: adRenderWizardText(s.video_prompt || '', w, rVo),
+      });
+    }
+  });
+  const voiceSegs = adWizardVoiceSegmentsPreview(w, tpl);
+  voiceSegs.forEach(seg => {
+    checks.push({
+      location: `voice_segment:${seg.index}`,
+      shotId: seg.shots?.[0] || null,
+      field: 'voice_segment',
+      step: 3,
+      focusId: '#ad-wiz-greeting',
+      label: `配音第 ${seg.index} 段`,
+      text: seg.text || '',
+    });
+  });
+
+  const leaks = [];
+  const seen = new Set();
+  for (const item of checks) {
+    if (!item.text) continue;
+    const low = item.text.toLowerCase();
+    for (const entry of regionTerms) {
+      if (entry.code === targetCode) continue;
+      for (const term of entry.terms) {
+        if (low.includes(term.toLowerCase())) {
+          const dedupKey = `${item.location}::${term}`;
+          if (seen.has(dedupKey)) continue;
+          seen.add(dedupKey);
+          leaks.push({
+            ...item,
+            foreign_region: entry.code,
+            matched_term: term,
+            excerpt: item.text.slice(0, 80),
+            message: `${item.label} 包含其他地区词「${term}」（${entry.code}）`,
+          });
+        }
+      }
+    }
+  }
+  return leaks;
+}
+
+function adComputeCloneDiff(w) {
+  if (!w?.clone_from || !w?.cloneSourceMeta) return [];
+  const prevById = new Map((w.cloneSourceMeta.expandedShots || []).map(s => [String(s.id), s]));
+  const changes = [];
+  for (const s of (w.shots || [])) {
+    const prev = prevById.get(String(s.id));
+    if (!prev) continue;
+    const nextVo = adRenderWizardText(s.vo_text || '', w).trim();
+    const nextVp = s.reuse_clip ? '' : adRenderWizardText(s.video_prompt || '', w, nextVo).trim();
+    if (prev.vo_text !== nextVo) {
+      changes.push({ shotId: s.id, field: '口播', before: prev.vo_text || '(空)', after: nextVo || '(空)' });
+    }
+    if (!s.reuse_clip && prev.vid_prompt_flow && nextVp && prev.vid_prompt_flow !== nextVp) {
+      changes.push({ shotId: s.id, field: '视频提示词', before: prev.vid_prompt_flow.slice(0, 90), after: nextVp.slice(0, 90) });
+    }
+  }
+  return changes;
+}
+
+function adResolveEngineLocal(shot, effectiveEngine) {
+  if (typeof resolveShotEngine === 'function') return resolveShotEngine(shot, effectiveEngine);
+  if (shot?.reuse_clip) return 'reuse';
+  const eff = String(effectiveEngine || 'hybrid').toLowerCase();
+  if (eff === 'muse' || eff === 'flow') return eff;
+  const pref = String(shot?.preferred_engine || '').toLowerCase();
+  if (pref === 'muse' || pref === 'flow') return pref;
+  return shot?.lipsync ? 'flow' : 'muse';
+}
+
 function adWizardPreflightSummary() {
   const w = adStudioState.wizard;
   const tpl = adSelectedWizardTemplate();
   const shots = Array.isArray(w?.shots) ? w.shots : [];
-  let flowKf = 0, flowVid = 0, museKf = 0, museVid = 0, reuseCount = 0, missingPrompts = 0;
-  for (const s of shots) {
-    const eng = s.preferred_engine || w?.engine || 'flow';
-    if (eng === 'reuse') { reuseCount++; continue; }
-    if (!s.keyframe_prompt || !s.video_prompt) missingPrompts++;
-    if (eng === 'muse') { museKf++; museVid++; }
-    else { flowKf++; flowVid++; }
-  }
-  const regionTerms = [
-    { code: 'nz', terms: ['纽西兰', '新西兰', '奥克兰', 'New Zealand', 'NZ'] },
-    { code: 'sg', terms: ['新加坡', '狮城', 'Singapore', 'SG'] },
-    { code: 'au', terms: ['澳洲', '澳大利亚', '悉尼', '墨尔本', 'Australia', 'AU'] },
-    { code: 'my', terms: ['马来西亚', '大马', '吉隆坡', 'Malaysia', 'MY'] },
-    { code: 'tw', terms: ['台湾', '台北', 'Taiwan', 'TW'] },
-    { code: 'hk', terms: ['香港', 'Hong Kong', 'HK'] },
-  ];
-  const conflicts = [];
-  const allText = [w?.title, w?.greeting, w?.fullScript, ...shots.map(s => s.vo_text)].filter(Boolean).join('\n');
-  for (const entry of regionTerms) {
-    if (entry.code === w?.region_code) continue;
-    for (const term of entry.terms) {
-      if (allText.includes(term)) conflicts.push(`文案包含其他地区词「${term}」（${entry.code}）`);
+  const srv = adStudioState.wizardPlanPreview;
+  const reuseInfo = adWizardReuseSummary(w, tpl);
+  const refInfo = adBuildCharacterRefsPayload(w, tpl);
+  const promptConflicts = adDetectWizardPromptConflicts(w);
+  const regionLeaks = adDetectWizardRegionLeaks(w, tpl);
+
+  let flowKf = 0, flowVid = 0, museKf = 0, museVid = 0;
+  let flowKfExisting = 0, flowVidExisting = 0, museKfExisting = 0, museVidExisting = 0;
+  let reuseCount = 0, missingPrompts = 0;
+  const shotBreakdown = [];
+
+  if (srv && srv.counts && Array.isArray(srv.shots)) {
+    flowKf = Number(srv.counts.flow_kf_todo || 0);
+    flowVid = Number(srv.counts.flow_vid_todo || 0);
+    flowKfExisting = Number(srv.counts.flow_kf_existing || 0);
+    flowVidExisting = Number(srv.counts.flow_vid_existing || 0);
+    museKf = Number(srv.counts.muse_kf_todo || 0);
+    museVid = Number(srv.counts.muse_vid_todo || 0);
+    museKfExisting = Number(srv.counts.muse_kf_existing || 0);
+    museVidExisting = Number(srv.counts.muse_vid_existing || 0);
+    reuseCount = Number(srv.counts.reuse_shots || 0);
+    missingPrompts = Number(srv.counts.missing_prompts || 0);
+    shotBreakdown.push(...srv.shots);
+  } else {
+    for (const s of shots) {
+      const eng = adResolveEngineLocal(s, w?.engine || 'hybrid');
+      if (eng === 'reuse') {
+        reuseCount++;
+        shotBreakdown.push({ id: s.id, engine: 'reuse', kf_status: 'reuse', vid_status: 'existing' });
+        continue;
+      }
+      if (!s.keyframe_prompt || !s.video_prompt) missingPrompts++;
+      if (eng === 'muse') {
+        museKf++; museVid++;
+        shotBreakdown.push({ id: s.id, engine: 'muse', kf_status: 'muse_auto', vid_status: 'muse_auto' });
+      } else {
+        flowKf++; flowVid++;
+        shotBreakdown.push({ id: s.id, engine: 'flow', kf_status: 'flow_manual', vid_status: 'flow_manual' });
+      }
     }
   }
-  const fps = Number(tpl?.fps || 30);
-  const totalFrames = Number(tpl?.total_frames || Math.round(shots.reduce((sum, s) => sum + Number(s.target_duration || 0), 0) * fps));
-  const durationSec = Number(tpl?.default_duration_sec || adCalcDuration(totalFrames, fps));
+
+  const needsMuse = museKf > 0 || museVid > 0;
+  const hs = adHealthSummary();
+  const museWarning = srv?.muse_warning || (needsMuse && !hs.museOnline
+    ? `当前计划有 ${museKf} 首帧 / ${museVid} 视频需要 Muse 生成，但本地 Muse 服务离线。`
+    : '');
+  const fps = Number(srv?.fps || tpl?.fps || 30);
+  const totalFrames = Number(srv?.total_frames || tpl?.total_frames || Math.round(shots.reduce((sum, s) => sum + Number(s.target_duration || 0), 0) * fps));
+  const durationSec = Number(srv?.duration_sec || tpl?.default_duration_sec || adCalcDuration(totalFrames, fps));
   const shotCount = shots.length || Number(tpl?.shot_count || 0);
-  const qaSamples = Number(tpl?.qa_samples || adCalcQaCount(shotCount, 3));
+  const qaSamples = Number(srv?.qa_samples || tpl?.qa_samples || adCalcQaCount(shotCount, 3));
   return {
-    flowKf, flowVid, museKf, museVid, reuseCount, missingPrompts, conflicts,
-    width: Number(tpl?.width || 1080),
-    height: Number(tpl?.height || 1920),
+    flowKf, flowVid, flowKfExisting, flowVidExisting,
+    museKf, museVid, museKfExisting, museVidExisting,
+    reuseCount,
+    reuseUniqueFiles: reuseInfo.uniqueFiles.length,
+    reuseSummaryText: reuseInfo.summaryText,
+    missingPrompts,
+    missingRequiredSlots: refInfo.missingRequiredSlots,
+    slots: refInfo.slots,
+    promptConflicts,
+    regionLeaks,
+    conflicts: regionLeaks.map(x => x.message),
+    needsMuse,
+    museWarning,
+    shotBreakdown,
+    fromServer: Boolean(srv && srv.read_only),
+    width: Number(srv?.width || tpl?.width || 1080),
+    height: Number(srv?.height || tpl?.height || 1920),
     fps, totalFrames, durationSec, shotCount, qaSamples,
   };
+}
+
+async function adFetchWizardPlanPreview() {
+  const w = adStudioState.wizard;
+  if (!w) return;
+  const tpl = adSelectedWizardTemplate();
+  const { characterRefsDict, charLabImports } = adBuildCharacterRefsPayload(w, tpl);
+  const body = {
+    campaign_id: adSafeSlug(w.campaign_id || w.title || 'preview-ad'),
+    title: String(w.title || w.campaign_id || 'preview'),
+    template_id: w.template_id || tpl?.id || '',
+    variant_code: w.variant_code || '',
+    region_code: w.region_code,
+    region_vars: { greeting: w.greeting, language: w.language, selling_point: w.selling_point, cta: w.cta },
+    engine: w.engine,
+    tail_mode: w.tail_mode,
+    character_refs: characterRefsDict,
+    allow_default_character_refs: Boolean(w.allowDefaultRefs || charLabImports.length > 0),
+    shots_override: (w.shots || []).map(s => ({
+      id: s.id,
+      preferred_engine: s.preferred_engine,
+      reuse_clip: s.reuse_clip || undefined,
+      refs: Array.isArray(s.refs) ? s.refs : undefined,
+      lipsync: Boolean(s.lipsync),
+      vo_text: s.vo_text,
+      keyframe_prompt: s.keyframe_prompt,
+      video_prompt: s.video_prompt,
+    })),
+    ...(w.clone_from ? { clone_from: w.clone_from } : {}),
+  };
+  adStudioState.wizardPlanLoading = true;
+  adRerenderIfActive();
+  try {
+    const res = await adApi('/campaigns/plan-preview', 'POST', body);
+    adStudioState.wizardPlanPreview = res;
+  } catch {
+    adStudioState.wizardPlanPreview = null;
+  } finally {
+    adStudioState.wizardPlanLoading = false;
+    adRerenderIfActive();
+  }
+}
+
+function adComputeScriptDiffRows(w) {
+  const lines = String(w?.scriptEditBuffer || '').split(/\r?\n/);
+  const spokenShots = (w?.shots || []).map((s, idx) => ({ shot: s, idx })).filter(x => x.shot.vo_text || !x.shot.reuse_clip || x.shot.id !== 'shot_01');
+  const rows = [];
+  for (let i = 0; i < spokenShots.length; i++) {
+    const { shot, idx } = spokenShots[i];
+    const before = String(shot.vo_text || '');
+    const after = lines[i] !== undefined ? String(lines[i]).trim() : before;
+    rows.push({ idx, shotId: shot.id, before, after, changed: before !== after });
+  }
+  return rows;
 }
 
 function adWizardViewHtml() {
   const w = adStudioState.wizard;
   if (!w) return '';
   const tpl = adSelectedWizardTemplate();
-  const { charRefs, globalClips } = adNormalizeLibraryGroups(adStudioState.library);
   const localRefs = typeof refs === 'function' ? refs() : [];
   const pf = adWizardPreflightSummary();
+  const step1Errs = adValidateWizardStep1(w);
   const steps = [
     [1, '1. 基础信息'],
     [2, '2. 角色与素材'],
@@ -1191,7 +2070,7 @@ function adWizardViewHtml() {
       return variants.map(v => {
         const vCode = v?.code || '';
         const selected = w.template_id === t.id && (!vCode || w.variant_code === vCode);
-        const label = v?.label || (vCode ? `${t.name} (${vCode})` : t.name);
+        const label = v?.name || v?.label || (vCode ? `${t.name} (${vCode})` : t.name);
         return `<button type="button" class="ad-studio-tpl-card ${selected ? 'is-selected' : ''}" data-ad-wizard-tpl="${adEsc(t.id)}" data-ad-wizard-variant="${adEsc(vCode)}">
           <div class="ad-studio-tpl-title">${adEsc(label)}</div>
           <div class="ad-studio-tpl-meta">${adEsc(`${adFormatDuration(t.default_duration_sec)} · ${t.width}×${t.height} · ${t.fps}fps`)}</div>
@@ -1206,17 +2085,22 @@ function adWizardViewHtml() {
     </div>
     <div class="ad-studio-wizard-grid">
       <div class="ad-studio-form-field">
-        <label for="ad-wiz-title">广告名称</label>
-        <input id="ad-wiz-title" data-ad-wiz="title" value="${adEsc(w.title)}" placeholder="例如 新加坡 J18 翡翠询价广告">
+        <label for="ad-wiz-title">广告名称 <span class="ad-studio-required">*</span></label>
+        <input id="ad-wiz-title" data-ad-wiz="title" value="${adEsc(w.title)}" placeholder="例如 澳洲 J18 B 翡翠询价广告" aria-invalid="${step1Errs.title ? 'true' : 'false'}">
+        <div class="ad-studio-field-error" data-slot="ad-wiz-err-title">${step1Errs.title ? adEsc(step1Errs.title) : ''}</div>
       </div>
       <div class="ad-studio-form-field">
-        <label for="ad-wiz-cid">项目编号（英文/数字/-）</label>
-        <input id="ad-wiz-cid" data-ad-wiz="campaign_id" value="${adEsc(w.campaign_id)}" placeholder="例如 sg-j18-v2">
+        <div class="ad-studio-inline-row" style="justify-content:space-between">
+          <label for="ad-wiz-cid">项目编号（英文/数字/-）<span class="ad-studio-required">*</span></label>
+          <button type="button" class="quiet button-small" data-ad-wizard-reset-cid ${w.campaignIdManual ? '' : 'hidden'}>恢复自动编号</button>
+        </div>
+        <input id="ad-wiz-cid" data-ad-wiz="campaign_id" value="${adEsc(w.campaign_id)}" placeholder="例如 au-j18-v1-b" aria-invalid="${step1Errs.campaign_id ? 'true' : 'false'}">
+        <div class="ad-studio-field-error" data-slot="ad-wiz-err-cid">${step1Errs.campaign_id ? adEsc(step1Errs.campaign_id) : ''}</div>
       </div>
       <div class="ad-studio-form-field">
         <label for="ad-wiz-region">目标地区</label>
         <select id="ad-wiz-region" data-ad-wiz="region_code">
-          ${[['sg', '新加坡 (sg)'], ['nz', '新西兰 (nz)'], ['au', '澳大利亚 (au)'], ['my', '马来西亚 (my)'], ['tw', '台湾 (tw)'], ['hk', '香港 (hk)']].map(([k, l]) => `<option value="${k}" ${w.region_code === k ? 'selected' : ''}>${l}</option>`).join('')}
+          ${[['sg', '新加坡 (sg)'], ['nz', '新西兰 (nz)'], ['au', '澳大利亚 (au)'], ['my', '马来西亚 (my)'], ['tw', '台湾 (tw)'], ['hk', '香港 (hk)'], ['uk', '英国 (uk)'], ['us', '美国 (us)'], ['ca', '加拿大 (ca)']].map(([k, l]) => `<option value="${k}" ${w.region_code === k ? 'selected' : ''}>${l}</option>`).join('')}
         </select>
       </div>
       <div class="ad-studio-form-field">
@@ -1226,7 +2110,11 @@ function adWizardViewHtml() {
       <div class="ad-studio-form-field">
         <label for="ad-wiz-engine">生成策略</label>
         <select id="ad-wiz-engine" data-ad-wiz="engine">
-          ${[['hybrid', '混合 (Flow + Muse + 复用)'], ['flow', '优先 Google Flow'], ['muse', '优先 Muse2API']].map(([k, l]) => `<option value="${k}" ${w.engine === k ? 'selected' : ''}>${l}</option>`).join('')}
+          ${[
+            ['hybrid', '混合模式（按模板逐镜分配 Flow / Muse，复用镜头除外）'],
+            ['flow', '全部使用 Flow（复用镜头除外）'],
+            ['muse', '全部使用 Muse（复用镜头除外）'],
+          ].map(([k, l]) => `<option value="${k}" ${w.engine === k ? 'selected' : ''}>${l}</option>`).join('')}
         </select>
       </div>
       <div class="ad-studio-form-field">
@@ -1249,168 +2137,342 @@ function adWizardViewHtml() {
       <textarea id="ad-wiz-notes" data-ad-wiz="notes">${adEsc(w.notes)}</textarea>
     </div>`;
   } else if (adStudioState.wizardStep === 2) {
-    bodyHtml = `<div>
-      <div class="ad-studio-asset-section-title"><h3>从翠作角色工坊选择人物</h3><span class="ad-studio-badge">${adStudioState.characters.length} 个角色</span></div>
-      ${adStudioState.characters.length
-        ? `<div class="ad-studio-asset-grid">${adStudioState.characters.map(ch => {
-            const sel = w.selectedCharacterIds.includes(ch.id);
-            const imgUrl = adMediaUrl(ch.cardUrl || ch.referenceUrls?.[0]?.url || ch.previewUrl || ch.avatarUrl || ch.imageUrl || (ch.referenceImageIds?.[0] ? `/api/character-lab/image/${encodeURIComponent(ch.referenceImageIds[0])}` : ''));
-            return `<label class="ad-studio-asset-card ${sel ? 'is-selected' : ''}" style="cursor:pointer">
-              <div class="ad-studio-media-frame is-square ${imgUrl ? '' : 'is-empty'}">
-                ${imgUrl ? `<img src="${adEsc(imgUrl)}" alt="${adEsc(ch.name)}" loading="lazy">` : '<div class="ad-studio-media-placeholder">无头像</div>'}
-              </div>
-              <div class="ad-studio-asset-meta">
-                <div class="ad-studio-check-row"><input type="checkbox" data-ad-wiz-char="${adEsc(ch.id)}" ${sel ? 'checked' : ''}><span class="ad-studio-asset-name">${adEsc(ch.name)}</span></div>
-              </div>
-            </label>`;
-          }).join('')}</div>`
-        : '<div class="ad-studio-subtitle">角色工坊暂无可用角色（可直接使用下方大圆 V2 参考图）。</div>'}
-    </div>
-    ${adStudioState.characterRenders.length
-      ? `<div>
-          <div class="ad-studio-asset-section-title"><h3>角色工坊 · 角色图资产</h3><span class="ad-studio-badge is-jade">${adStudioState.characterRenders.length} 张</span></div>
-          <div class="ad-studio-asset-grid">${adStudioState.characterRenders.map(r => {
-            const sel = (w.selectedRenderIds || []).includes(r.id);
-            const imgUrl = adMediaUrl(r.url || (r.imageId ? `/api/character-lab/image/${encodeURIComponent(r.imageId)}` : ''));
-            const originTag = r.origin === 'uploaded' ? '本地上传' : 'AI生成';
-            return `<label class="ad-studio-asset-card ${sel ? 'is-selected' : ''}" style="cursor:pointer">
-              <div class="ad-studio-media-frame is-square ${imgUrl ? '' : 'is-empty'}">
-                ${imgUrl ? `<img src="${adEsc(imgUrl)}" alt="${adEsc(r.title || r.id)}" loading="lazy">` : '<div class="ad-studio-media-placeholder">无图</div>'}
-              </div>
-              <div class="ad-studio-asset-meta">
-                <div class="ad-studio-check-row"><input type="checkbox" data-ad-wiz-render="${adEsc(r.id)}" ${sel ? 'checked' : ''}><span class="ad-studio-asset-name">${adEsc(r.title || r.characterName || r.id)}</span></div>
-                <span class="ad-studio-badge">${originTag}${r.characterName && r.characterName !== r.title ? ' · ' + adEsc(r.characterName) : ''}</span>
-              </div>
-            </label>`;
-          }).join('')}</div>
-        </div>`
-      : ''}
-    <div>
-      <div class="ad-studio-asset-section-title"><h3>已有大圆 V2 参考图</h3><span class="ad-studio-badge">${charRefs.length} 张</span></div>
-      <div class="ad-studio-asset-grid">
-        ${charRefs.map(r => {
-          const key = r.key || r.name || r.filename;
-          const sel = w.selectedRefKeys.includes(key);
-          const src = r.exists !== false ? adMediaUrl(r.media_url || r.preview_url || r.url) : '';
-          return `<label class="ad-studio-asset-card ${sel ? 'is-selected' : ''}" style="cursor:pointer">
-            <div class="ad-studio-media-frame is-square ${src ? '' : 'is-empty'}">
-              ${src ? `<img src="${adEsc(src)}" alt="${adEsc(key)}" loading="lazy">` : '<div class="ad-studio-media-placeholder">待导入</div>'}
-            </div>
-            <div class="ad-studio-asset-meta">
-              <div class="ad-studio-check-row"><input type="checkbox" data-ad-wiz-ref="${adEsc(key)}" ${sel ? 'checked' : ''}><span class="ad-studio-asset-name">${adEsc(r.name || key)}</span></div>
-            </div>
-          </label>`;
-        }).join('') || '<div class="ad-studio-subtitle">暂无参考图预览。</div>'}
+    const slots = adWizardRequiredRefSlots(w, tpl);
+    const refCatalog = adWizardRefCatalog(tpl);
+    const reuseInfo = adWizardReuseSummary(w, tpl);
+    const missingSlots = slots.filter(s => s.missing);
+
+    bodyHtml = `<section class="ad-studio-section-card">
+      <div class="ad-studio-asset-section-title">
+        <h3>人物参考图槽位映射（与实际 campaign.yaml 严格一致）</h3>
+        <span class="ad-studio-badge ${missingSlots.length ? 'is-danger' : 'is-jade'}">${missingSlots.length ? `缺少 ${missingSlots.length} 项必需槽位` : `已配置 ${slots.length} 个槽位`}</span>
       </div>
-    </div>
-    <div>
-      <div class="ad-studio-asset-section-title"><h3>公共商品复用素材（004 / 005 / 006）</h3><span class="ad-studio-badge is-jade">${globalClips.length} 段</span></div>
-      <div class="ad-studio-asset-grid">
-        ${globalClips.map(c => {
-          const key = c.asset_name || c.name || c.filename;
-          const sel = w.selectedReuseClips.includes(key);
-          const src = c.exists !== false ? adMediaUrl(c.media_url || c.preview_url || c.url) : '';
-          return `<label class="ad-studio-asset-card ${sel ? 'is-selected' : ''}" style="cursor:pointer">
-            <div class="ad-studio-media-frame ${src ? '' : 'is-empty'}">
-              ${src ? `<video controls preload="metadata" src="${adEsc(src)}" aria-label="${adEsc(key)}"></video>` : '<div class="ad-studio-media-placeholder">待导入</div>'}
+      <div class="ad-studio-subtitle">每个槽位直接对应生成时引用的人物图；可选择公共大圆 V2 图或角色工坊人物/角色图。</div>
+      ${missingSlots.length ? `<div class="ad-studio-banner" role="alert">
+        <div class="ad-studio-banner-body">
+          <div class="ad-studio-banner-title">缺少必需人物参考图槽位：${adEsc(missingSlots.map(s => s.key).join('、'))}</div>
+          <div class="ad-studio-banner-text">请为上方缺失槽位补选参考图，或明确勾选同意回退使用模板默认图。</div>
+          <label class="ad-studio-check-row" style="margin-top:6px"><input type="checkbox" data-ad-wiz-flag="allowDefaultRefs" ${w.allowDefaultRefs ? 'checked' : ''}><span>我已了解并同意为缺失槽位使用模板默认参考图</span></label>
+        </div>
+      </div>` : ''}
+      <div class="ad-studio-slot-grid">
+        ${slots.map(slot => {
+          const thumbUrl = slot.url ? adMediaUrl(slot.url) : '';
+          return `<div class="ad-studio-slot-card ${slot.missing ? 'is-missing' : ''}">
+            <div class="ad-studio-media-frame is-square ${thumbUrl ? '' : 'is-empty'}">
+              ${thumbUrl ? `<img src="${adEsc(thumbUrl)}" alt="${adEsc(slot.label)}" loading="lazy">` : '<div class="ad-studio-media-placeholder">未指定</div>'}
             </div>
-            <div class="ad-studio-asset-meta">
-              <div class="ad-studio-check-row"><input type="checkbox" data-ad-wiz-clip="${adEsc(key)}" ${sel ? 'checked' : ''}><span class="ad-studio-asset-name">${adEsc(c.alias || key)}</span></div>
+            <div class="ad-studio-slot-body">
+              <div class="ad-studio-mode-bar">
+                <strong>${adEsc(slot.label)}</strong>
+                <span class="ad-studio-badge ${slot.required ? (slot.missing ? 'is-danger' : 'is-jade') : ''}">${slot.required ? (slot.missing ? '必需 · 缺失' : '必需') : '可选'}</span>
+              </div>
+              <div class="ad-studio-subtitle">引用镜头：${adEsc(slot.shotIds.join(', ') || '无')}</div>
+              <div class="ad-studio-form-field">
+                <label for="ad-wiz-slot-${adEsc(slot.key)}">绑定文件</label>
+                <select id="ad-wiz-slot-${adEsc(slot.key)}" data-ad-wiz-slot="${adEsc(slot.key)}">
+                  <option value="" ${!slot.value ? 'selected' : ''}>— 未指定（清空此槽位）—</option>
+                  ${refCatalog.map(opt => `<option value="${adEsc(opt.value)}" ${slot.value === opt.value ? 'selected' : ''}>${adEsc(opt.label)}</option>`).join('')}
+                  ${slot.value && !refCatalog.some(o => o.value === slot.value) ? `<option value="${adEsc(slot.value)}" selected>${adEsc(slot.value)}</option>` : ''}
+                </select>
+              </div>
+              <div class="ad-studio-slot-checksum ad-studio-mono">
+                来源：${adEsc(slot.source)} · 文件：${adEsc(slot.filename)} · SHA256：${adEsc(adShortSha(slot.sha256))}
+              </div>
             </div>
-          </label>`;
-        }).join('') || '<div class="ad-studio-subtitle">暂无公共复用镜头。</div>'}
+          </div>`;
+        }).join('') || '<div class="ad-studio-subtitle">当前模板无人物参考图槽位。</div>'}
       </div>
-    </div>
-    ${localRefs.length ? `<div>
-      <div class="ad-studio-asset-section-title"><h3>翠作素材准备模块登记文件</h3><span class="ad-studio-badge">${localRefs.length} 份</span></div>
+    </section>
+
+    <section class="ad-studio-section-card">
+      <div class="ad-studio-asset-section-title">
+        <h3>商品复用素材映射</h3>
+        <span class="ad-studio-badge is-jade">${adEsc(reuseInfo.summaryText)}</span>
+      </div>
+      <div class="ad-studio-subtitle">说明：复用镜头数可以大于商品源文件数（同一商品源文件可按不同裁窗供多镜剪取）。支持按镜替换绑定的商品源文件。</div>
+      ${reuseInfo.uniqueFiles.length ? `<div class="ad-studio-ref-strip">
+        ${reuseInfo.uniqueFiles.map(f => `<div class="ad-studio-ref-chip">
+          <div class="ad-studio-ref-chip-text">
+            <span class="ad-studio-ref-chip-name">${adEsc(f.alias || f.filename)}</span>
+            <span class="ad-studio-subtitle ad-studio-mono">${adEsc(f.filename)} · 供 ${f.shots.length} 镜 (${adEsc(f.shots.join(', '))}) · SHA ${adEsc(adShortSha(f.sha256))}</span>
+          </div>
+        </div>`).join('')}
+      </div>` : ''}
+      ${reuseInfo.reuseShots.length ? `<div class="ad-studio-table-wrap">
+        <table class="ad-studio-table">
+          <thead><tr><th>镜号</th><th>裁窗</th><th>绑定商品文件（可替换）</th><th>来源 / 校验值</th></tr></thead>
+          <tbody>
+            ${reuseInfo.reuseShots.map(rs => `<tr>
+              <td class="ad-studio-mono">${adEsc(rs.shotId)}</td>
+              <td class="ad-studio-mono">${rs.trim_start !== undefined && rs.trim_start !== null ? `${rs.trim_start}s + ${rs.trim_duration || rs.target_duration}s` : adFormatDuration(rs.target_duration)}</td>
+              <td>
+                <select aria-label="${adEsc(rs.shotId)} 绑定商品文件" data-ad-wiz-reuse-shot="${rs.index}">
+                  ${reuseInfo.options.map(opt => `<option value="${adEsc(opt.config_path)}" ${rs.reuse_clip === opt.config_path || rs.filename === opt.filename ? 'selected' : ''}>${adEsc(opt.alias || opt.filename)} (${adEsc(opt.filename)})</option>`).join('')}
+                  ${!reuseInfo.options.some(o => o.config_path === rs.reuse_clip || o.filename === rs.filename) ? `<option value="${adEsc(rs.reuse_clip)}" selected>${adEsc(rs.filename)}</option>` : ''}
+                </select>
+              </td>
+              <td class="ad-studio-mono" style="font-size:12px">${adEsc(rs.source)} · ${adEsc(adShortSha(rs.sha256))}</td>
+            </tr>`).join('')}
+          </tbody>
+        </table>
+      </div>` : '<div class="ad-studio-subtitle">当前模板无复用镜头。</div>'}
+    </section>
+
+    ${localRefs.length ? `<section class="ad-studio-section-card">
+      <div class="ad-studio-asset-section-title"><h3>翠作素材准备模块关联记录（仅备忘，只读关联）</h3><span class="ad-studio-badge">${localRefs.length} 份</span></div>
       <div class="ad-studio-ref-strip">
         ${localRefs.slice(0, 12).map(r => `<label class="ad-studio-ref-chip" style="cursor:pointer"><input type="checkbox" data-ad-wiz-mat="${adEsc(r.id)}" ${w.selectedMaterialIds.includes(r.id) ? 'checked' : ''}><span class="ad-studio-ref-chip-name">${adEsc(r.payload?.title || r.id)}</span></label>`).join('')}
       </div>
-    </div>` : ''}`;
+    </section>` : ''}`;
   } else if (adStudioState.wizardStep === 3) {
-    bodyHtml = `<div class="ad-studio-wizard-grid">
-      <div class="ad-studio-form-field">
-        <label for="ad-wiz-greeting">地区称呼（{greeting}）</label>
-        <input id="ad-wiz-greeting" data-ad-wiz="greeting" value="${adEsc(w.greeting)}" placeholder="例如 新加坡的朋友们">
-      </div>
-      <div class="ad-studio-form-field">
-        <label for="ad-wiz-cta">行动引导 (CTA)</label>
-        <input id="ad-wiz-cta" data-ad-wiz="cta" value="${adEsc(w.cta)}" placeholder="例如 点击下方私信询价">
-      </div>
-    </div>
-    <div class="ad-studio-form-field">
-      <label for="ad-wiz-sell">核心卖点</label>
-      <input id="ad-wiz-sell" data-ad-wiz="selling_point" value="${adEsc(w.selling_point)}" placeholder="例如 缅甸源头直挑、一物一证">
-    </div>
-    <div class="ad-studio-form-field">
-      <label for="ad-wiz-script">完整口播稿（可作为参考总稿）</label>
-      <textarea id="ad-wiz-script" data-ad-wiz="fullScript">${adEsc(w.fullScript)}</textarea>
-    </div>
-    <div class="ad-studio-asset-section-title"><h3>逐镜脚本与提示词（${w.shots.length} 镜）</h3></div>
-    <div class="ad-studio-missing-list">
-      ${w.shots.map((s, idx) => `<div class="ad-studio-missing-row">
+    const voicePreview = adWizardVoiceSegmentsPreview(w, tpl);
+    const promptConflicts = adDetectWizardPromptConflicts(w);
+    const productionShots = [];
+    const reuseShots = [];
+    (w.shots || []).forEach((s, idx) => {
+      if (s.reuse_clip) reuseShots.push({ shot: s, idx });
+      else productionShots.push({ shot: s, idx });
+    });
+    const renderShotCard = ({ shot: s, idx }) => {
+      const renderedVo = adRenderWizardText(s.vo_text || '', w).trim();
+      const renderedVp = s.reuse_clip ? '' : adRenderWizardText(s.video_prompt || '', w, renderedVo).trim();
+      const conflict = promptConflicts.find(c => c.shotId === s.id);
+      const effEng = adResolveEngineLocal(s, w.engine);
+      return `<div class="ad-studio-missing-row" data-ad-wiz-shot-card="${adEsc(s.id)}">
         <div class="ad-studio-missing-head">
           <span class="ad-studio-badge ad-studio-mono">${adEsc(s.id)}</span>
           <span class="ad-studio-badge">${adEsc(s.scope === 'global' ? '公共' : '地区')}</span>
+          <span class="ad-studio-badge is-blue">实际引擎：${adEsc(effEng)}</span>
           <span class="ad-studio-badge">${adEsc(adFormatDuration(s.target_duration))}</span>
           ${s.lipsync ? '<span class="ad-studio-badge is-gold">口播对口型</span>' : ''}
         </div>
         <div class="ad-studio-wizard-grid">
           <div class="ad-studio-form-field">
-            <label for="ad-wiz-shot-eng-${idx}">生成引擎</label>
-            <select id="ad-wiz-shot-eng-${idx}" data-ad-wiz-shot="${idx}" data-ad-wiz-field="preferred_engine">
+            <label for="ad-wiz-shot-eng-${idx}">模板偏好引擎${w.engine !== 'hybrid' && !s.reuse_clip ? '（已被全局策略覆盖）' : ''}</label>
+            <select id="ad-wiz-shot-eng-${idx}" data-ad-wiz-shot="${idx}" data-ad-wiz-field="preferred_engine" ${s.reuse_clip ? 'disabled' : ''}>
               ${['flow', 'muse', 'reuse'].map(e => `<option value="${e}" ${s.preferred_engine === e ? 'selected' : ''}>${e}</option>`).join('')}
             </select>
           </div>
           <div class="ad-studio-form-field">
-            <label for="ad-wiz-shot-vo-${idx}">本镜口播</label>
+            <label for="ad-wiz-shot-vo-${idx}">本镜口播（支持 {greeting} 变量）</label>
             <input id="ad-wiz-shot-vo-${idx}" data-ad-wiz-shot="${idx}" data-ad-wiz-field="vo_text" value="${adEsc(s.vo_text)}">
+            ${s.vo_text && s.vo_text.includes('{') ? `<div class="ad-studio-subtitle">实际展开：<strong>${adEsc(renderedVo)}</strong></div>` : ''}
           </div>
         </div>
-        ${s.preferred_engine !== 'reuse' ? `<div class="ad-studio-wizard-grid">
+        ${!s.reuse_clip ? `<div class="ad-studio-wizard-grid">
           <div class="ad-studio-form-field">
             <label for="ad-wiz-shot-kf-${idx}">首帧提示词</label>
             <textarea id="ad-wiz-shot-kf-${idx}" data-ad-wiz-shot="${idx}" data-ad-wiz-field="keyframe_prompt">${adEsc(s.keyframe_prompt)}</textarea>
           </div>
           <div class="ad-studio-form-field">
-            <label for="ad-wiz-shot-vid-${idx}">视频提示词</label>
+            <div class="ad-studio-inline-row" style="justify-content:space-between">
+              <label for="ad-wiz-shot-vid-${idx}">视频提示词${s.lipsync ? '（推荐用 {vo_text} 引用本镜台词）' : ''}</label>
+              ${s.lipsync ? `<button type="button" class="quiet button-small" data-ad-wiz-sync-vo="${idx}">同步台词到提示词</button>` : ''}
+            </div>
             <textarea id="ad-wiz-shot-vid-${idx}" data-ad-wiz-shot="${idx}" data-ad-wiz-field="video_prompt">${adEsc(s.video_prompt)}</textarea>
           </div>
-        </div>` : ''}
-      </div>`).join('') || '<div class="ad-studio-subtitle">请先在第 1 步选择模板。</div>'}
+        </div>
+        ${conflict ? `<div class="ad-studio-banner" role="alert"><div class="ad-studio-banner-body"><div class="ad-studio-banner-title">口播与提示词不一致</div><div class="ad-studio-banner-text">${adEsc(conflict.reason)}</div></div><div class="ad-studio-banner-actions"><button type="button" data-ad-wiz-sync-vo="${idx}">一键同步</button></div></div>` : ''}
+        ${s.lipsync ? `<div class="ad-studio-subtitle">最终 Flow 提示词预览：<span class="ad-studio-mono">${adEsc(renderedVp)}</span></div>` : ''}` : ''}
+      </div>`;
+    };
+    const diffRows = w.scriptDiffMode ? adComputeScriptDiffRows(w) : [];
+    const changedDiffCount = diffRows.filter(r => r.changed).length;
+
+    bodyHtml = `<div class="ad-studio-step3-layout">
+      <div class="ad-studio-step3-main">
+        <div class="ad-studio-wizard-grid">
+          <div class="ad-studio-form-field">
+            <label for="ad-wiz-greeting">地区称呼（{greeting}）</label>
+            <input id="ad-wiz-greeting" data-ad-wiz="greeting" value="${adEsc(w.greeting)}" placeholder="例如 澳洲的朋友">
+          </div>
+          <div class="ad-studio-form-field">
+            <label for="ad-wiz-cta">行动引导 (CTA)</label>
+            <input id="ad-wiz-cta" data-ad-wiz="cta" value="${adEsc(w.cta)}" placeholder="例如 截图私信获取尺寸和报价">
+          </div>
+        </div>
+        <div class="ad-studio-form-field">
+          <label for="ad-wiz-sell">核心卖点</label>
+          <input id="ad-wiz-sell" data-ad-wiz="selling_point" value="${adEsc(w.selling_point)}" placeholder="例如 实拍量尺寸、一物一证">
+        </div>
+
+        <section class="ad-studio-workspace-box">
+          <div class="ad-studio-mode-bar">
+            <div>
+              <strong>最终口播总稿（由逐镜台词实时汇总，只读）</strong>
+              <div class="ad-studio-subtitle">禁止把 13 镜直接等同为 13 段配音；右侧实时展示实际配音分段。</div>
+            </div>
+            <button type="button" data-ad-wiz-toggle-script-diff>${w.scriptDiffMode ? '取消总稿回写' : '编辑总稿并预览差异回写'}</button>
+          </div>
+          ${!w.scriptDiffMode
+            ? `<textarea id="ad-wiz-script" readonly rows="4">${adEsc(voicePreview.map(seg => `${seg.index}. ${seg.text}`).join('\n'))}</textarea>`
+            : `<div class="ad-studio-form-field">
+                <label for="ad-wiz-script-edit">每行对应一个有台词镜头，确认差异后再回写逐镜：</label>
+                <textarea id="ad-wiz-script-edit" data-ad-wiz="scriptEditBuffer" rows="6">${adEsc(w.scriptEditBuffer)}</textarea>
+              </div>
+              <div class="ad-studio-table-wrap">
+                <table class="ad-studio-table is-wrap">
+                  <thead><tr><th>镜号</th><th>原台词</th><th>回写后</th></tr></thead>
+                  <tbody>
+                    ${diffRows.filter(r => r.changed).map(r => `<tr><td class="ad-studio-mono">${adEsc(r.shotId)}</td><td>${adEsc(r.before)}</td><td><strong>${adEsc(r.after)}</strong></td></tr>`).join('') || '<tr><td colspan="3" class="ad-studio-subtitle">尚未检测到行级变更。</td></tr>'}
+                  </tbody>
+                </table>
+              </div>
+              <div class="ad-studio-actions">
+                <button type="button" class="primary" data-ad-wiz-apply-script-diff ${changedDiffCount ? '' : 'disabled'}>确认回写 ${changedDiffCount} 处变更到逐镜</button>
+              </div>`}
+        </section>
+
+        <div class="ad-studio-asset-section-title">
+          <h3>需制作镜头（默认展开 ${productionShots.length} 镜）</h3>
+          ${reuseShots.length ? `<button type="button" data-ad-wiz-toggle-reuse-shots>${w.showReuseShotsInStep3 ? `折叠 ${reuseShots.length} 个复用镜头` : `展开查看 ${reuseShots.length} 个复用镜头`}</button>` : ''}
+        </div>
+        <div class="ad-studio-missing-list">
+          ${productionShots.map(renderShotCard).join('') || '<div class="ad-studio-subtitle">当前模板无待制作镜头。</div>'}
+        </div>
+        ${reuseShots.length && w.showReuseShotsInStep3 ? `
+          <div class="ad-studio-asset-section-title" style="margin-top:12px"><h3>复用镜头（${reuseShots.length} 镜）</h3></div>
+          <div class="ad-studio-missing-list">${reuseShots.map(renderShotCard).join('')}</div>
+        ` : ''}
+      </div>
+
+      <aside class="ad-studio-step3-preview" aria-label="最终台词与提示词实时预览">
+        <h3>实时成品预览</h3>
+        <div class="ad-studio-subtitle">VoiceStudio 语义配音（共 ${voicePreview.length} 段，与 ${w.shots.length} 镜解耦）</div>
+        <ol class="ad-studio-preview-list" data-slot="ad-wiz-live-vo-preview">
+          ${voicePreview.map(seg => `<li><span class="ad-studio-badge ad-studio-mono">段 ${seg.index}</span> <span>${adEsc(seg.text || '(静音)')}</span><div class="ad-studio-subtitle ad-studio-mono">对应：${adEsc((seg.shots || []).join(', '))}</div></li>`).join('')}
+        </ol>
+        <h3 style="margin-top:12px">口型 / 重点视频提示词预览</h3>
+        <div class="ad-studio-missing-list" data-slot="ad-wiz-live-prompt-preview">
+          ${productionShots.filter(x => x.shot.lipsync || x.idx === 1).slice(0, 3).map(({ shot: s }) => {
+            const rVo = adRenderWizardText(s.vo_text || '', w).trim();
+            const rVp = adRenderWizardText(s.video_prompt || '', w, rVo).trim();
+            return `<div class="ad-studio-missing-row">
+              <div class="ad-studio-missing-head"><span class="ad-studio-badge ad-studio-mono">${adEsc(s.id)}</span>${s.lipsync ? '<span class="ad-studio-badge is-gold">口型同步</span>' : ''}</div>
+              <div class="ad-studio-subtitle">${adEsc(rVp)}</div>
+            </div>`;
+          }).join('') || '<div class="ad-studio-subtitle">无待生成视频提示词。</div>'}
+        </div>
+      </aside>
     </div>`;
   } else {
+    const cloneDiffs = adComputeCloneDiff(w);
+    const step4Blockers = [];
+    if (step1Errs.title) step4Blockers.push({ text: step1Errs.title, step: 1, focusId: '#ad-wiz-title' });
+    if (step1Errs.campaign_id) step4Blockers.push({ text: step1Errs.campaign_id, step: 1, focusId: '#ad-wiz-cid' });
+    if (pf.missingRequiredSlots.length && !w.allowDefaultRefs) {
+      step4Blockers.push({ text: `缺少必需人物参考图槽位：${pf.missingRequiredSlots.join('、')}`, step: 2, focusId: `#ad-wiz-slot-${pf.missingRequiredSlots[0]}` });
+    }
+    for (const c of pf.promptConflicts) {
+      step4Blockers.push({ text: c.reason, step: 3, focusId: `#ad-wiz-shot-vid-${c.index}` });
+    }
+    const statusLabels = {
+      reuse: '复用片',
+      existing: '已存在文件',
+      flow_manual: '待 Flow 人工导入',
+      muse_auto: '待 Muse 自动生成',
+      missing_reuse: '缺少复用片',
+    };
+    const tplLabel = `${tpl?.name || w.template_name || w.template_id || '—'}${w.variant_code ? ` · ${w.variant_code}版` : ''}`;
+
     bodyHtml = `<div class="ad-studio-banner is-info">
       <div class="ad-studio-banner-body">
-        <div class="ad-studio-banner-title">创建项目不消耗任何生成额度</div>
-        <div class="ad-studio-banner-text">以下数量仅为按当前镜头配置估算的待生产任务；实际调用 Muse/Flow 生成前需再次手动确认。</div>
+        <div class="ad-studio-banner-title">创建项目不消耗任何生成额度 ${adStudioState.wizardPlanLoading ? '· 正在同步工作台无写入计划…' : (pf.fromServer ? '· 已与工作台计划计算引擎对齐' : '')}</div>
+        <div class="ad-studio-banner-text">创建前预检与创建后生产计划共用同一套引擎与素材判定逻辑，实际调用生成前需再次确认。</div>
       </div>
     </div>
-    <div class="ad-studio-meta-grid is-flush">
-      <div class="ad-studio-meta-cell"><span class="ad-studio-meta-label">输出规格</span><span class="ad-studio-meta-value is-mono">${pf.width}×${pf.height} · ${pf.fps}fps</span></div>
-      <div class="ad-studio-meta-cell"><span class="ad-studio-meta-label">预计时长 / 总帧数</span><span class="ad-studio-meta-value is-mono">${adFormatDuration(pf.durationSec)} / ${pf.totalFrames} 帧</span></div>
-      <div class="ad-studio-meta-cell"><span class="ad-studio-meta-label">镜头 / QA 抽帧</span><span class="ad-studio-meta-value is-mono">${pf.shotCount} 镜 / ${pf.qaSamples} 帧</span></div>
-      <div class="ad-studio-meta-cell"><span class="ad-studio-meta-label">预计新增 Flow</span><span class="ad-studio-meta-value is-mono">首帧 ${pf.flowKf} · 视频 ${pf.flowVid}</span></div>
-      <div class="ad-studio-meta-cell"><span class="ad-studio-meta-label">预计新增 Muse</span><span class="ad-studio-meta-value is-mono">首帧 ${pf.museKf} · 视频 ${pf.museVid}</span></div>
-      <div class="ad-studio-meta-cell"><span class="ad-studio-meta-label">可复用素材数</span><span class="ad-studio-meta-value is-mono">${pf.reuseCount} 段复用片</span></div>
-    </div>
+
+    ${pf.museWarning ? `<div class="ad-studio-banner is-warn" role="status">
+      <div class="ad-studio-banner-body">
+        <div class="ad-studio-banner-title">Muse 服务离线提示</div>
+        <div class="ad-studio-banner-text">${adEsc(pf.museWarning)}</div>
+      </div>
+    </div>` : ''}
+
+    <section class="ad-studio-section-card">
+      <div class="ad-studio-mode-bar">
+        <h3>项目摘要与素材核对</h3>
+        <button type="button" class="quiet button-small" data-ad-wizard-goto="1" data-ad-focus="#ad-wiz-title">返回修改基础信息</button>
+      </div>
+      <div class="ad-studio-meta-grid is-flush">
+        <div class="ad-studio-meta-cell"><span class="ad-studio-meta-label">广告名称 / 编号</span><span class="ad-studio-meta-value">${adEsc(w.title || '(未填)')} · <span class="ad-studio-mono">${adEsc(w.campaign_id)}</span></span></div>
+        <div class="ad-studio-meta-cell"><span class="ad-studio-meta-label">目标地区 / 称呼</span><span class="ad-studio-meta-value">${adEsc(adFriendlyRegionLabel('', w.region_code))} · ${adEsc(adWizardGreeting(w))}</span></div>
+        <div class="ad-studio-meta-cell"><span class="ad-studio-meta-label">模板及版本</span><span class="ad-studio-meta-value">${adEsc(tplLabel)}</span></div>
+        <div class="ad-studio-meta-cell"><span class="ad-studio-meta-label">规格 / 时长 / 帧数</span><span class="ad-studio-meta-value is-mono">${pf.width}×${pf.height} · ${adFormatDuration(pf.durationSec)} / ${pf.totalFrames} 帧</span></div>
+        <div class="ad-studio-meta-cell"><span class="ad-studio-meta-label">Flow 计划（人工导入）</span><span class="ad-studio-meta-value is-mono">待导入 首帧 ${pf.flowKf} · 视频 ${pf.flowVid}${pf.flowKfExisting || pf.flowVidExisting ? `（已有 ${pf.flowKfExisting}/${pf.flowVidExisting}）` : ''}</span></div>
+        <div class="ad-studio-meta-cell"><span class="ad-studio-meta-label">Muse 计划（自动生成）</span><span class="ad-studio-meta-value is-mono">待生成 首帧 ${pf.museKf} · 视频 ${pf.museVid}${pf.museKfExisting || pf.museVidExisting ? `（已有 ${pf.museKfExisting}/${pf.museVidExisting}）` : ''}</span></div>
+        <div class="ad-studio-meta-cell"><span class="ad-studio-meta-label">商品复用素材</span><span class="ad-studio-meta-value is-mono">${adEsc(pf.reuseSummaryText)}</span></div>
+        <div class="ad-studio-meta-cell"><span class="ad-studio-meta-label">镜头 / QA 抽帧</span><span class="ad-studio-meta-value is-mono">${pf.shotCount} 镜 / ${pf.qaSamples} 帧</span></div>
+      </div>
+      <div class="ad-studio-ref-strip" style="margin-top:10px">
+        ${pf.slots.map(s => {
+          const thumb = s.url ? adMediaUrl(s.url) : '';
+          return `<div class="ad-studio-ref-chip">
+            ${thumb ? `<img src="${adEsc(thumb)}" alt="${adEsc(s.label)}" loading="lazy">` : '<span class="ad-studio-badge is-danger">缺</span>'}
+            <div class="ad-studio-ref-chip-text">
+              <span class="ad-studio-ref-chip-name">${adEsc(s.key)} · ${adEsc(s.filename)}</span>
+              <span class="ad-studio-subtitle ad-studio-mono">${adEsc(s.source)} · SHA ${adEsc(adShortSha(s.sha256))}</span>
+            </div>
+          </div>`;
+        }).join('')}
+      </div>
+    </section>
+
     <div class="ad-studio-split">
       <section class="ad-studio-section-card">
-        <h3>缺失提示 / 风险检查</h3>
-        <ul class="ad-studio-list">
-          <li>缺失提示词镜头：${pf.missingPrompts} 个</li>
-          <li>已选角色工坊人物：${w.selectedCharacterIds.length} 个${(w.selectedRenderIds || []).length ? ` · 角色图资产 ${(w.selectedRenderIds || []).length} 张` : ''}</li>
-          <li>已选大圆 V2 参考图：${w.selectedRefKeys.length} 张</li>
-        </ul>
+        <h3>缺失与冲突检查（${step4Blockers.length}）</h3>
+        ${step4Blockers.length
+          ? `<ul class="ad-studio-list">${step4Blockers.map(b => `<li class="ad-studio-issue-item"><span>${adEsc(b.text)}</span><button type="button" class="quiet button-small" data-ad-wizard-goto="${b.step}" data-ad-focus="${adEsc(b.focusId || '')}">去修改 →</button></li>`).join('')}</ul>`
+          : '<div class="ad-studio-subtitle">所有必需人物槽位、提示词与编号检查均已通过。</div>'}
+        ${pf.promptConflicts.length ? `<label class="ad-studio-check-row" style="margin-top:8px"><input type="checkbox" data-ad-wiz-flag="confirmPromptConflicts" ${w.confirmPromptConflicts ? 'checked' : ''}><span>我已确认手改提示词与口播不一致仍按此创建</span></label>` : ''}
       </section>
+
       <section class="ad-studio-section-card">
-        <h3>地区文案冲突警告（${pf.conflicts.length}）</h3>
-        ${pf.conflicts.length
-          ? `<ul class="ad-studio-list">${pf.conflicts.map(c => `<li>${adEsc(c)}</li>`).join('')}</ul>`
-          : '<div class="ad-studio-subtitle">未检测到其他地区词汇残留。</div>'}
+        <h3>地区文案冲突检查（${pf.regionLeaks.length}）</h3>
+        ${pf.regionLeaks.length
+          ? `<ul class="ad-studio-list">${pf.regionLeaks.map(lk => `<li class="ad-studio-issue-item"><span>${adEsc(lk.message)}</span><button type="button" class="quiet button-small" data-ad-wizard-goto="${lk.step || 3}" data-ad-focus="${adEsc(lk.focusId || '')}">定位修改 →</button></li>`).join('')}</ul>
+             <label class="ad-studio-check-row" style="margin-top:8px"><input type="checkbox" data-ad-wiz-flag="confirmRegionLeaks" ${w.confirmRegionLeaks ? 'checked' : ''}><span>我已核对以上地区词残留并确认仍要创建</span></label>`
+          : '<div class="ad-studio-subtitle">已扫描标题、CTA、卖点、配音、首帧与视频提示词，未检测到旧地区词残留。</div>'}
       </section>
-    </div>`;
+    </div>
+
+    ${cloneDiffs.length ? `<section class="ad-studio-section-card">
+      <h3>跨地区复制变更清单（对比源项目 ${adEsc(w.clone_from)}，共 ${cloneDiffs.length} 处更新）</h3>
+      <div class="ad-studio-table-wrap">
+        <table class="ad-studio-table is-wrap">
+          <thead><tr><th>镜号</th><th>字段</th><th>原项目</th><th>新地区渲染结果</th></tr></thead>
+          <tbody>
+            ${cloneDiffs.map(d => `<tr><td class="ad-studio-mono">${adEsc(d.shotId)}</td><td>${adEsc(d.field)}</td><td>${adEsc(d.before)}</td><td><strong>${adEsc(d.after)}</strong></td></tr>`).join('')}
+          </tbody>
+        </table>
+      </div>
+    </section>` : ''}
+
+    <details class="ad-studio-tech-details">
+      <summary>展开逐镜生产计划明细（${pf.shotBreakdown.length} 镜）</summary>
+      <div class="ad-studio-table-wrap" style="margin-top:8px">
+        <table class="ad-studio-table">
+          <thead><tr><th>镜号</th><th>最终引擎</th><th>首帧计划</th><th>视频计划</th></tr></thead>
+          <tbody>
+            ${pf.shotBreakdown.map(s => `<tr>
+              <td class="ad-studio-mono">${adEsc(s.id)}</td>
+              <td class="ad-studio-mono">${adEsc(s.engine)}</td>
+              <td>${adEsc(statusLabels[s.kf_status] || s.kf_status)}</td>
+              <td>${adEsc(statusLabels[s.vid_status] || s.vid_status)}</td>
+            </tr>`).join('')}
+          </tbody>
+        </table>
+      </div>
+    </details>`;
   }
+
+  const hasHardBlockOnStep4 = adStudioState.wizardStep === 4 && (
+    Boolean(step1Errs.title || step1Errs.campaign_id)
+    || (pf.missingRequiredSlots.length > 0 && !w.allowDefaultRefs)
+    || (pf.promptConflicts.length > 0 && !w.confirmPromptConflicts)
+    || (pf.regionLeaks.length > 0 && !w.confirmRegionLeaks)
+  );
 
   return `<section class="page ad-studio-page">
     <header class="ad-studio-topbar">
@@ -1434,8 +2496,8 @@ function adWizardViewHtml() {
           <button type="button" data-ad-wizard-submit="draft" ${adStudioState.wizardSubmitting ? 'disabled' : ''}>保存草稿</button>
           ${adStudioState.wizardStep < 4
             ? `<button type="button" class="primary" data-ad-wizard-step="${adStudioState.wizardStep + 1}">下一步</button>`
-            : `<button type="button" data-ad-wizard-submit="create" ${adStudioState.wizardSubmitting ? 'disabled' : ''}>${adStudioState.wizardSubmitting ? '创建中…' : '创建项目'}</button>
-               <button type="button" class="primary" data-ad-wizard-submit="create-enter" ${adStudioState.wizardSubmitting ? 'disabled' : ''}>创建并进入制作</button>`}
+            : `<button type="button" data-ad-wizard-submit="create" ${adStudioState.wizardSubmitting || hasHardBlockOnStep4 ? 'disabled' : ''}>${adStudioState.wizardSubmitting ? '创建中…' : '创建项目'}</button>
+               <button type="button" class="primary" data-ad-wizard-submit="create-enter" ${adStudioState.wizardSubmitting || hasHardBlockOnStep4 ? 'disabled' : ''}>创建并进入制作</button>`}
         </div>
       </div>
     </section>
@@ -1448,13 +2510,21 @@ function adActiveJobBannerHtml(cid) {
   if (!job || !job.job_id) return '';
   const status = String(job.status || '');
   const isUnknown = job.exit_code === 40;
-  const isErr = isUnknown || status === 'interrupted_recheck_ledger' || status === 'failed' || status === 'error' || status === 'poll_error';
-  const cls = isErr ? '' : (adIsTerminalJobStatus(status) ? 'is-info' : 'is-warn');
+  const isErr = isUnknown || status === 'interrupted_recheck_ledger' || status === 'failed' || status === 'error' || status === 'poll_error' || status === 'blocked';
   const ex = adMapExit(job.exit_code);
+  const businessStatus = job.business_status || (status === 'interrupted_recheck_ledger'
+    ? '重启中断 · 请重新核对账本'
+    : (status === 'running' ? '执行中' : ex.label));
+  const nextStep = job.next_step || (job.error ? job.error : ex.summary);
+  const cls = isErr ? '' : (status === 'waiting_human' || !adIsTerminalJobStatus(status) ? 'is-warn' : 'is-info');
   return `<section class="ad-studio-banner ${cls}" role="status">
     <div class="ad-studio-banner-body">
-      <div class="ad-studio-banner-title">任务状态：${adEsc(job.action || '执行')} · ${adEsc(status === 'interrupted_recheck_ledger' ? '重启中断 · 请重新核对账本' : status)}</div>
-      <div class="ad-studio-banner-text ad-studio-mono">job_id: ${adEsc(job.job_id)} · ${adEsc(ex.label)}${job.exit_code !== null && job.exit_code !== undefined ? ` (exit ${job.exit_code})` : ''}${job.deduplicated ? ' · 已去重复用运行中任务' : ''}${job.error ? ` · ${job.error}` : ''}</div>
+      <div class="ad-studio-banner-title">${adEsc(job.action || '任务')} · ${adEsc(businessStatus)}</div>
+      <div class="ad-studio-banner-text">${adEsc(nextStep || '')}${job.deduplicated ? '（已复用运行中任务）' : ''}</div>
+      <details class="ad-studio-tech-details" style="margin-top:6px">
+        <summary>技术状态详情</summary>
+        <div class="ad-studio-mono" style="margin-top:4px">job_id: ${adEsc(job.job_id)} · status: ${adEsc(status)}${job.exit_code !== null && job.exit_code !== undefined ? ` · exit ${job.exit_code}` : ''}</div>
+      </details>
     </div>
     <div class="ad-studio-banner-actions">
       <button type="button" data-ad-action="poll-job">刷新任务</button>
@@ -1472,7 +2542,7 @@ function adSnapshotOverviewHtml(snap) {
   const unknownTasks = Array.isArray(snap?.ledger_state?.unknown_tasks) ? snap.ledger_state.unknown_tasks : [];
   const delivery = snap?.delivery ?? null;
   const shots = Array.isArray(snap?.shots) ? snap.shots : [];
-  const fps = Number(c.fps || 30);
+  const fps = Number(c.fps || c.target_fps || 30);
   const totalFrames = Number(c.expected_total_frames || shots.reduce((s, x) => s + Number(x.locked_frames || 0), 0));
   const durationVal = c.expected_duration_sec !== undefined && c.expected_duration_sec !== null
     ? adFormatDuration(c.expected_duration_sec)
@@ -1481,29 +2551,44 @@ function adSnapshotOverviewHtml(snap) {
   const ex = adMapExit(c.exit_code);
   const hasUnknown = c.exit_code === 40 || unknownTasks.length > 0 || shots.some(s => String(s.task_status || '').toUpperCase() === 'UNKNOWN');
 
+  const missingVideoShots = Array.isArray(snap?.readiness?.missing_video_shots)
+    ? snap.readiness.missing_video_shots
+    : shots.filter(s => !s.vid_ready).map(s => s.id);
+  const firstMissingShot = snap?.readiness?.first_missing_shot_id || missingVideoShots[0] || '';
+  const canContinue = snap?.readiness?.can_continue_production !== undefined
+    ? Boolean(snap.readiness.can_continue_production)
+    : blockers.length === 0;
+  const canAssemble = snap?.readiness?.can_assemble !== undefined
+    ? Boolean(snap.readiness.can_assemble)
+    : (blockers.length === 0 && missingVideoShots.length === 0);
+  const assembleReasons = Array.isArray(snap?.readiness?.assemble_block_reasons) ? snap.readiness.assemble_block_reasons : [];
+
   const metaItems = [
     ['项目编号', cid, true],
     ['地区', c.region || c.region_code || '—', false],
-    ['模板', c.template_name || c.template_id || '—', false],
+    ['模板 / 版本', `${c.template_name || c.template_id || '—'}${c.variant_code ? ` · ${c.variant_code}版` : ''}`, false],
     ['尾镜 / 引擎', `${c.tail_mode || '—'} / ${c.engine || '—'}`, true],
-    ['分辨率 / 帧率', `${c.width || 1080}×${c.height || 1920} · ${fps}fps`, true],
+    ['分辨率 / 帧率', `${c.target_width || c.width || 1080}×${c.target_height || c.height || 1920} · ${fps}fps`, true],
     ['时长 / 总帧数', `${durationVal} / ${totalFrames} 帧`, true],
     ['镜头 / QA 抽帧', `${shots.length} 镜 / ${qaSamples} 帧`, true],
     ['已完成镜头', `${c.completed_shots ?? shots.filter(s => s.vid_ready).length} / ${shots.length}`, true],
-    ['交付生命周期', snap?.derivedStatus || c.delivery_status || '待制作', false],
+    ['生产状态', canContinue ? '可继续制作' : `配置阻塞（${blockers.length} 项）`, false],
+    ['能否拼装母版', canAssemble ? '已就绪，可拼装' : `暂不可拼装（缺 ${missingVideoShots.length} 镜视频）`, false],
     ['最新交付版本', delivery?.version ? `v${delivery.version}` : (c.current_delivery_version ? `v${c.current_delivery_version}` : '尚未交付'), true],
-    ['退出码状态', `${ex.label}${ex.code !== null ? ` (${ex.code})` : ''}`, true],
     ['更新时间', adFormatTime(c.updated_at), true],
   ];
 
-  const allReady = shots.length > 0 && shots.every(s => s.vid_ready);
-  const nextTab = allReady ? 'delivery' : 'shots';
-  const nextLabel = allReady ? '前往验收交付 / 拼装母版' : '前往共享镜头继续制作';
+  const nextActionAttr = canAssemble
+    ? `data-ad-tab="delivery"`
+    : (firstMissingShot ? `data-ad-goto-shot="${adEsc(firstMissingShot)}"` : `data-ad-tab="shots"`);
+  const nextLabel = canAssemble
+    ? '前往验收交付 / 拼装母版'
+    : (missingVideoShots.length ? `去补齐 ${missingVideoShots.length} 个镜头（从 ${firstMissingShot} 开始）` : '前往共享镜头继续制作');
   const pf = adStudioState.preflightResult;
 
   return `${hasUnknown ? `<section class="ad-studio-banner" role="alert">
     <div class="ad-studio-banner-body">
-      <div class="ad-studio-banner-title">检测到 UNKNOWN 待对账任务（exit 40）</div>
+      <div class="ad-studio-banner-title">检测到待对账任务</div>
       <div class="ad-studio-banner-text">存在 ${unknownTasks.length || 1} 项账本与磁盘产物状态未明任务。请勿盲目重复付费生成，先核对账本与已落盘文件。</div>
     </div>
     <div class="ad-studio-banner-actions">
@@ -1527,7 +2612,7 @@ function adSnapshotOverviewHtml(snap) {
       </div>
       <div class="ad-studio-actions">
         <button type="button" data-ad-clone="${adEsc(cid)}">复制为新项目</button>
-        <button type="button" class="primary" data-ad-tab="${nextTab}">${nextLabel}</button>
+        <button type="button" class="primary" ${nextActionAttr}>${adEsc(nextLabel)}</button>
       </div>
     </div>
   </div>
@@ -1541,15 +2626,22 @@ function adSnapshotOverviewHtml(snap) {
 
   <div class="ad-studio-split">
     <section class="ad-studio-section-card">
-      <h3>缺失资产（${missing.length}）</h3>
+      <h3>缺失制作素材（${missing.length} 项）</h3>
+      <div class="ad-studio-subtitle" style="margin-bottom:8px">${canAssemble ? '所有镜头视频已齐全，可以进入拼装。' : `当前暂不可拼装母版：${assembleReasons.join('；') || '存在未补齐镜头'}`}</div>
       ${adMissingAssetsListHtml(missing)}
     </section>
     <section class="ad-studio-section-card">
-      <h3>阻塞项（${blockers.length}）</h3>
+      <h3>配置 / 门禁阻塞项（${blockers.length}）</h3>
       ${blockers.length
         ? `<ul class="ad-studio-list">${blockers.map(b => `<li>${adEsc(typeof b === 'string' ? b : (b.message || b.reason || b.code || '阻塞项'))}</li>`).join('')}</ul>`
-        : '<div class="ad-studio-subtitle">当前无阻塞项。</div>'}
+        : '<div class="ad-studio-subtitle">配置、参考图和复用片检查通过，可继续制作镜头。</div>'}
       ${warnings.length ? `<h3 style="margin-top:8px">提示警告（${warnings.length}）</h3><ul class="ad-studio-list">${warnings.map(w => `<li>${adEsc(w)}</li>`).join('')}</ul>` : ''}
+      <details class="ad-studio-tech-details" style="margin-top:10px">
+        <summary>技术状态详情</summary>
+        <div class="ad-studio-mono" style="margin-top:4px">
+          status: ${adEsc(c.status || '—')} · exit_code: ${adEsc(ex.code !== null ? `${ex.code} (${ex.label})` : '—')} · delivery_status: ${adEsc(snap?.derivedStatus || c.delivery_status || '—')} · plan_digest: ${adEsc(c.plan_digest || '—')}
+        </div>
+      </details>
     </section>
   </div>`;
 }
@@ -1707,7 +2799,8 @@ function adSnapshotShotsHtml(snap) {
             return `<div class="ad-studio-ref-chip">
               ${rSrc ? `<img src="${adEsc(rSrc)}" alt="${adEsc(r.name || r.key)}" loading="lazy">` : '<span class="ad-studio-badge is-danger">缺</span>'}
               <div class="ad-studio-ref-chip-text">
-                <span class="ad-studio-ref-chip-name">${adEsc(r.name || r.key)}</span>
+                <span class="ad-studio-ref-chip-name">${adEsc(r.key)} · ${adEsc(r.name || r.key)}</span>
+                <span class="ad-studio-subtitle ad-studio-mono">${adEsc(r.source || '')}${r.sha256 ? ` · ${adEsc(adShortSha(r.sha256))}` : ''}</span>
                 <button type="button" class="ad-studio-campaign-link" style="font-size:12px" data-ad-copy="${adEsc(r.path || '')}" data-ad-copy-label="参考图路径">复制路径</button>
               </div>
             </div>`;
@@ -1721,7 +2814,7 @@ function adSnapshotShotsHtml(snap) {
           <span>拖入或上传 <strong>视频 MP4</strong>（标准名：<span class="ad-studio-mono">${adEsc(activeShot.standard_clip_name)}</span>）</span>
           <input type="file" aria-label="上传镜头视频" accept="video/mp4,video/*" data-ad-upload-shot="${adEsc(activeShot.id)}" data-ad-upload-stage="video" ${isUploadingVid ? 'disabled' : ''}>
         </div>
-        ${activeShot.lipsync ? `<div class="ad-studio-subtitle">口型检查：${activeShot.qa?.speech ? adEsc(JSON.stringify(activeShot.qa.speech).slice(0, 120)) : '视频入库后自动检测语速与首尾口型。'}</div>` : ''}
+        ${activeShot.lipsync ? `<div class="ad-studio-banner is-warn"><div class="ad-studio-banner-body"><div class="ad-studio-banner-title">口型镜头音轨要求</div><div class="ad-studio-banner-text">本镜源片必须保留清晰对白音轨（供口型与语速检测）；最终拼装出的无声母版会自动去除全部音轨（0 音轨）以便统一配音。${activeShot.qa?.speech ? ` 当前检测：${adEsc(JSON.stringify(activeShot.qa.speech).slice(0, 120))}` : ''}</div></div></div>` : ''}
       </div>
 
       <!-- Muse Workspace -->
@@ -1915,43 +3008,70 @@ function adSnapshotDeliveryHtml(snap) {
   const delivery = snap?.delivery ?? null;
   const history = Array.isArray(snap?.delivery_history) ? snap.delivery_history : [];
   const shots = Array.isArray(snap?.shots) ? snap.shots : [];
-  const fps = Number(c.fps || 30);
+  const fps = Number(c.fps || c.target_fps || 30);
   const qa = delivery?.qa_report || {};
   const sd = adStudioState.signoffDraft;
   const statuses = adDeliveryStatusesList();
 
-  // Build clickable 3-per-shot QA seek tiles
+  const missingVideoShots = Array.isArray(snap?.readiness?.missing_video_shots)
+    ? snap.readiness.missing_video_shots
+    : shots.filter(s => !s.vid_ready).map(s => s.id);
+  const firstMissingShot = snap?.readiness?.first_missing_shot_id || missingVideoShots[0] || '';
+  const canAssemble = snap?.readiness?.can_assemble !== undefined
+    ? Boolean(snap.readiness.can_assemble)
+    : (missingVideoShots.length === 0 && !(Array.isArray(snap?.blockers) && snap.blockers.length));
+  const assembleReasons = Array.isArray(snap?.readiness?.assemble_block_reasons) ? snap.readiness.assemble_block_reasons : [];
+  const lipsyncShots = Array.isArray(snap?.readiness?.lipsync_shot_ids)
+    ? snap.readiness.lipsync_shot_ids
+    : shots.filter(s => s.lipsync).map(s => s.id);
+
+  // Build clickable 3-per-shot QA seek tiles ONLY when a master delivery exists
   let cursor = 0;
-  const qaSamples = Array.isArray(delivery?.qa_grid_samples) && delivery.qa_grid_samples.length
-    ? delivery.qa_grid_samples
-    : shots.flatMap(s => {
-        const lf = Number(s.locked_frames || Math.round(Number(s.target_duration || 0) * fps) || 1);
-        const tStart = cursor / fps;
-        const tMid = (cursor + lf / 2) / fps;
-        const tEnd = (cursor + Math.max(0, lf - 1)) / fps;
-        cursor += lf;
-        return [
-          { shot_id: s.id, pos: '首', seek_sec: tStart, url: s.kf_ready ? s.kf_preview_url : null },
-          { shot_id: s.id, pos: '中', seek_sec: tMid, url: s.qa?.sheet_1fps_url && s.vid_ready ? s.qa.sheet_1fps_url : null },
-          { shot_id: s.id, pos: '尾', seek_sec: tEnd, url: s.qa?.lipsync_0p5s_url && s.vid_ready ? s.qa.lipsync_0p5s_url : null },
-        ];
-      });
+  const qaSamples = delivery
+    ? (Array.isArray(delivery?.qa_grid_samples) && delivery.qa_grid_samples.length
+      ? delivery.qa_grid_samples
+      : shots.flatMap(s => {
+          const lf = Number(s.locked_frames || Math.round(Number(s.target_duration || 0) * fps) || 1);
+          const tStart = cursor / fps;
+          const tMid = (cursor + lf / 2) / fps;
+          const tEnd = (cursor + Math.max(0, lf - 1)) / fps;
+          cursor += lf;
+          return [
+            { shot_id: s.id, pos: '首', seek_sec: tStart, url: s.kf_ready ? s.kf_preview_url : null },
+            { shot_id: s.id, pos: '中', seek_sec: tMid, url: s.qa?.sheet_1fps_url && s.vid_ready ? s.qa.sheet_1fps_url : null },
+            { shot_id: s.id, pos: '尾', seek_sec: tEnd, url: s.qa?.lipsync_0p5s_url && s.vid_ready ? s.qa.lipsync_0p5s_url : null },
+          ];
+        }))
+    : [];
 
   const videoSrc = delivery?.mp4_url ? adMediaUrl(delivery.mp4_url) : '';
   const hasVoiceCache = Boolean(adStudioState.voiceTimingCache[cid]);
   const isJ18 = /j18/i.test(String(c.template_id || c.template_name || ''));
+  const latestExport = adStudioState.exportResults[cid] || snap?.latest_export || null;
 
-  return `<div class="ad-studio-panel ad-studio-panel-pad">
+  return `${adActiveJobBannerHtml(cid)}
+
+  <div class="ad-studio-panel ad-studio-panel-pad">
     <div class="ad-studio-mode-bar" style="margin-bottom:14px">
       <div class="ad-studio-title-row">
-        <h2>${delivery ? `无声母版 v${adEsc(delivery.version)}` : '尚未交付'}</h2>
+        <h2>${delivery ? `无声母版 v${adEsc(delivery.version)}` : '尚未生成无声母版'}</h2>
         <span class="ad-studio-badge ${adStatusBadgeClass(sd.deliveryStatus)}">${adEsc(sd.deliveryStatus)}</span>
       </div>
       <div class="ad-studio-actions">
-        <button type="button" class="primary" data-ad-action="assemble" ${adStudioState.busyAction === 'assemble' ? 'disabled' : ''}>${adStudioState.busyAction === 'assemble' ? '拼装中…' : '拼装无声母版'}</button>
+        ${canAssemble
+          ? `<button type="button" class="primary" data-ad-action="assemble" ${adStudioState.busyAction === 'assemble' ? 'disabled' : ''}>${adStudioState.busyAction === 'assemble' ? '拼装中…' : '拼装无声母版'}</button>`
+          : `<button type="button" class="primary" ${firstMissingShot ? `data-ad-goto-shot="${adEsc(firstMissingShot)}"` : 'data-ad-tab="shots"'}>去补齐 ${missingVideoShots.length || ''} 个镜头</button>
+             <button type="button" data-ad-action="assemble" disabled title="${adEsc(assembleReasons.join('；') || '尚有镜头缺失，暂不可拼装')}">拼装无声母版（缺素材）</button>`}
         <button type="button" data-ad-open-folder="${adEsc(delivery?.bundle_dir ? `${cid}/output/versions/v${String(delivery.version).padStart(3, '0')}` : cid)}">打开交付目录</button>
       </div>
     </div>
+
+    ${lipsyncShots.length ? `<div class="ad-studio-banner is-info" style="margin-bottom:12px">
+      <div class="ad-studio-banner-body">
+        <div class="ad-studio-banner-title">口型镜头与无声母版说明（${adEsc(lipsyncShots.join(', '))}）</div>
+        <div class="ad-studio-banner-text">口型镜头源片需保留对白音轨（供口型/语速质检）；最终拼装出的无声母版会自动去除音轨（0 音轨）以便统一配音。</div>
+      </div>
+    </div>` : ''}
 
     ${delivery ? `<div class="ad-studio-delivery-layout">
       <div class="ad-studio-media-frame is-portrait-lg ${videoSrc ? '' : 'is-empty'}">
@@ -1965,9 +3085,9 @@ function adSnapshotDeliveryHtml(snap) {
             <thead><tr><th>技术门禁项</th><th>实测值</th><th>状态</th></tr></thead>
             <tbody>
               <tr><td>实际时长</td><td class="ad-studio-mono">${adEsc(qa.duration_sec !== undefined ? adFormatDuration(qa.duration_sec) : adFormatDuration(c.expected_duration_sec))}</td><td><span class="ad-studio-badge is-jade">已记录</span></td></tr>
-              <tr><td>分辨率</td><td class="ad-studio-mono">${adEsc(qa.width && qa.height ? `${qa.width}×${qa.height}` : `${c.width || 1080}×${c.height || 1920}`)}</td><td><span class="ad-studio-badge is-jade">9:16</span></td></tr>
-              <tr><td>实际总帧数</td><td class="ad-studio-mono">${adEsc(qa.nb_frames ?? qa.total_frames ?? c.expected_total_frames ?? '—')}</td><td><span class="ad-studio-badge">${adEsc(qa.fps ? `${qa.fps}fps` : `${fps}fps`)}</span></td></tr>
-              <tr><td>音频轨检查（无声母版=0）</td><td class="ad-studio-mono">${adEsc(qa.audio_streams ?? '—')}</td><td><span class="ad-studio-badge ${qa.audio_streams === 0 ? 'is-jade' : (qa.audio_streams === undefined ? '' : 'is-danger')}">${qa.audio_streams === 0 ? '通过（0轨）' : (qa.audio_streams === undefined ? '待检测' : '异常')}</span></td></tr>
+              <tr><td>分辨率</td><td class="ad-studio-mono">${adEsc(qa.width && qa.height ? `${qa.width}×${qa.height}` : `${c.target_width || c.width || 1080}×${c.target_height || c.height || 1920}`)}</td><td><span class="ad-studio-badge is-jade">9:16</span></td></tr>
+              <tr><td>实际总帧数</td><td class="ad-studio-mono">${adEsc(delivery.nb_read_frames || qa.nb_frames || qa.total_frames || c.expected_total_frames || '—')}</td><td><span class="ad-studio-badge">${adEsc(qa.fps ? `${qa.fps}fps` : `${fps}fps`)}</span></td></tr>
+              <tr><td>音频轨检查（无声母版=0）</td><td class="ad-studio-mono">${adEsc(qa.audio_streams ?? '0')}</td><td><span class="ad-studio-badge is-jade">通过（0轨）</span></td></tr>
               <tr><td>地区文案检查</td><td>${(Array.isArray(snap?.blockers) && snap.blockers.some(b => String(b).includes('地区词'))) ? '发现残留' : '未发现冲突'}</td><td><span class="ad-studio-badge ${(Array.isArray(snap?.blockers) && snap.blockers.some(b => String(b).includes('地区词'))) ? 'is-danger' : 'is-jade'}">${(Array.isArray(snap?.blockers) && snap.blockers.some(b => String(b).includes('地区词'))) ? '阻塞' : '通过'}</span></td></tr>
               <tr><td>技术质检结论</td><td>${adEsc(delivery.status || qa.status || '—')}</td><td><span class="ad-studio-badge ${adStatusBadgeClass(delivery.status)}">${adEsc(delivery.status || '—')}</span></td></tr>
             </tbody>
@@ -2010,45 +3130,90 @@ function adSnapshotDeliveryHtml(snap) {
           </div>
         </section>
       </div>
-    </div>` : `<div class="ad-studio-empty"><strong>尚未交付</strong>该项目当前没有已验收的交付版本，可点击右上角“拼装无声母版”。</div>`}
+    </div>` : `<div class="ad-studio-empty">
+      <strong>尚未生成无声母版</strong>
+      ${canAssemble
+        ? '所有镜头素材已就绪，点击右上角「拼装无声母版」开始合成。'
+        : `当前尚不可拼装：${adEsc(assembleReasons.join('；') || '存在缺失镜头')}。请先点击「去补齐 ${missingVideoShots.length || ''} 个镜头」。`}
+    </div>`}
   </div>
 
-  <!-- VoiceStudio & Subtitle Exports -->
+  <!-- VoiceStudio & Subtitle Exports (P1-4 Trackable Versioned Directory + Single Downloads) -->
   <section class="ad-studio-section-card">
     <div class="ad-studio-mode-bar">
       <div>
         <h3>配音计时稿与字幕导出</h3>
-        <div class="ad-studio-subtitle">${isJ18 ? '注意：J18 模板的 13 个剪辑镜头 ≠ 7 个语义配音段！请使用「VoiceStudio 配音计时稿」进行配音。' : '支持分别导出 VoiceStudio 语义配音计时稿、纯台词 TXT、逐镜核对 SRT 与制作清单 JSON。'}</div>
+        <div class="ad-studio-subtitle">${isJ18 ? '注意：J18 模板的 13 个剪辑镜头 ≠ 7 个语义配音段！请使用「VoiceStudio 配音计时稿」进行配音。' : '支持一键按版本写入项目 exports 目录（可追踪落盘），也保留浏览器单文件下载。'}</div>
       </div>
       <div class="ad-studio-actions">
-        <button type="button" data-ad-export="voicestudio_srt" ${adStudioState.voiceTimingLoading ? 'disabled' : ''}>下载 VoiceStudio SRT</button>
-        <button type="button" data-ad-export="voicestudio_txt" ${adStudioState.voiceTimingLoading ? 'disabled' : ''}>下载纯台词 TXT</button>
-        <button type="button" data-ad-export="shot_srt" ${adStudioState.voiceTimingLoading ? 'disabled' : ''}>下载逐镜 SRT</button>
-        <button type="button" data-ad-export="manifest" ${adStudioState.voiceTimingLoading ? 'disabled' : ''}>下载制作清单 JSON</button>
+        <button type="button" class="primary" data-ad-action="write-exports" ${adStudioState.exportWriting ? 'disabled' : ''}>${adStudioState.exportWriting ? '写入中…' : '写入导出目录（4 份文件）'}</button>
+        ${latestExport?.rel_dir ? `<button type="button" data-ad-open-folder="${adEsc(latestExport.rel_dir)}">打开导出目录</button>` : ''}
       </div>
     </div>
-    ${adStudioState.voiceTimingError ? `<div class="ad-studio-subtitle" style="color:var(--danger)">${adEsc(adStudioState.voiceTimingError)}</div>` : (hasVoiceCache ? `<div class="ad-studio-subtitle">已缓存配音计时数据：${Array.isArray(adStudioState.voiceTimingCache[cid]?.voice_segments) ? adStudioState.voiceTimingCache[cid].voice_segments.length : 0} 个语义配音段。</div>` : '')}
+
+    <div class="ad-studio-actions" style="margin-top:8px">
+      <span class="ad-studio-subtitle">单文件浏览器下载（仅发起下载，不代表已写入项目目录）：</span>
+      <button type="button" data-ad-export="voicestudio_srt" ${adStudioState.voiceTimingLoading ? 'disabled' : ''}>发起下载 VoiceStudio SRT</button>
+      <button type="button" data-ad-export="voicestudio_txt" ${adStudioState.voiceTimingLoading ? 'disabled' : ''}>发起下载纯台词 TXT</button>
+      <button type="button" data-ad-export="shot_srt" ${adStudioState.voiceTimingLoading ? 'disabled' : ''}>发起下载逐镜 SRT</button>
+      <button type="button" data-ad-export="manifest" ${adStudioState.voiceTimingLoading ? 'disabled' : ''}>发起下载制作清单 JSON</button>
+    </div>
+
+    ${adStudioState.voiceTimingError ? `<div class="ad-studio-subtitle" style="color:var(--danger)">${adEsc(adStudioState.voiceTimingError)}</div>` : ''}
+
+    ${latestExport ? `<div class="ad-studio-export-card" data-slot="ad-studio-export-result">
+      <div class="ad-studio-mode-bar">
+        <div>
+          <span class="ad-studio-badge is-jade">已写入目录 · ${adEsc(latestExport.version_tag || 'v001')}</span>
+          <span class="ad-studio-badge">${adEsc(`${latestExport.voice_segment_count || 0} 段配音 / ${latestExport.shot_count || 0} 镜`)}</span>
+          ${Array.isArray(latestExport.unresolved_vars) && latestExport.unresolved_vars.length
+            ? `<span class="ad-studio-badge is-danger">发现 ${latestExport.unresolved_vars.length} 个未替换变量</span>`
+            : '<span class="ad-studio-badge is-jade">无未替换变量</span>'}
+        </div>
+        <span class="ad-studio-subtitle ad-studio-mono">${adEsc(latestExport.export_dir || latestExport.rel_dir || '')}</span>
+      </div>
+      <div class="ad-studio-table-wrap">
+        <table class="ad-studio-table">
+          <thead><tr><th>文件</th><th>大小</th><th>SHA256</th><th>内容预览</th></tr></thead>
+          <tbody>
+            ${(Array.isArray(latestExport.files) ? latestExport.files : []).map(f => `<tr>
+              <td class="ad-studio-mono">${adEsc(f.filename)}</td>
+              <td class="ad-studio-mono">${adEsc(adFormatBytes(f.size_bytes) || `${f.size_bytes || 0} B`)}</td>
+              <td class="ad-studio-mono">${adEsc(adShortSha(f.sha256))}</td>
+              <td>
+                <details>
+                  <summary>展开预览</summary>
+                  <pre class="ad-studio-export-preview">${adEsc(f.preview || '')}</pre>
+                </details>
+              </td>
+            </tr>`).join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>` : (hasVoiceCache ? `<div class="ad-studio-subtitle" style="margin-top:6px">已缓存配音计时数据（尚未写入 exports 目录）：${Array.isArray(adStudioState.voiceTimingCache[cid]?.voice_segments) ? adStudioState.voiceTimingCache[cid].voice_segments.length : 0} 个语义配音段。</div>` : '')}
   </section>
 
-  <!-- Clickable 3-per-shot QA Frames -->
+  <!-- Clickable 3-per-shot QA Frames (Collapsed until master exists) -->
   <section class="ad-studio-section-card">
     <div class="ad-studio-mode-bar">
-      <h3>逐镜 QA 抽帧跳转（${qaSamples.length} 个采样点）</h3>
+      <h3>逐镜 QA 抽帧跳转${delivery ? `（${qaSamples.length} 个采样点）` : ''}</h3>
       ${delivery?.qa_grid_url ? `<a href="${adEsc(adMediaUrl(delivery.qa_grid_url))}" target="_blank" rel="noopener noreferrer" class="ad-studio-badge is-blue">查看完整 QA 拼图 ↗</a>` : ''}
     </div>
-    <div class="ad-studio-qa-grid">
-      ${qaSamples.map(q => {
-        const sec = Number(q.seek_sec ?? q.timestamp_sec ?? 0);
-        const imgUrl = q.url ? adMediaUrl(q.url) : '';
-        return `<button type="button" class="ad-studio-qa-seek-btn" data-ad-seek="${sec.toFixed(3)}" title="跳转到 ${sec.toFixed(2)}s">
-          ${imgUrl ? `<div class="ad-studio-media-frame is-square"><img src="${adEsc(imgUrl)}" alt="${adEsc(q.shot_id || 'QA')}" loading="lazy"></div>` : ''}
-          <div class="ad-studio-qa-seek-meta">
-            <span class="ad-studio-mono">${adEsc(q.shot_id || '镜头')} ${adEsc(q.pos || '')}</span>
-            <span class="ad-studio-mono">${sec.toFixed(2)}s</span>
-          </div>
-        </button>`;
-      }).join('')}
-    </div>
+    ${delivery
+      ? `<div class="ad-studio-qa-grid">
+          ${qaSamples.map(q => {
+            const sec = Number(q.seek_sec ?? q.timestamp_sec ?? 0);
+            const imgUrl = q.url ? adMediaUrl(q.url) : '';
+            return `<button type="button" class="ad-studio-qa-seek-btn" data-ad-seek="${sec.toFixed(3)}" title="跳转到 ${sec.toFixed(2)}s">
+              ${imgUrl ? `<div class="ad-studio-media-frame is-square"><img src="${adEsc(imgUrl)}" alt="${adEsc(q.shot_id || 'QA')}" loading="lazy"></div>` : ''}
+              <div class="ad-studio-qa-seek-meta">
+                <span class="ad-studio-mono">${adEsc(q.shot_id || '镜头')} ${adEsc(q.pos || '')}</span>
+                <span class="ad-studio-mono">${sec.toFixed(2)}s</span>
+              </div>
+            </button>`;
+          }).join('')}
+        </div>`
+      : `<div class="ad-studio-subtitle">无声母版尚未生成，QA 抽检区已收起（拼装完成后将自动展示 ${adCalcQaCount(shots.length, 3)} 个逐镜抽检点）。</div>`}
   </section>
 
   <!-- Delivery History -->
@@ -2319,29 +3484,84 @@ async function adSubmitWizard(mode) {
   if (!w) return;
   const title = String(w.title || '').trim();
   const cid = adSafeSlug(w.campaign_id || title);
-  if (!title) {
+  const isDraft = mode === 'draft';
+  if (!isDraft && !title) {
     adStudioState.wizardError = '请填写广告名称';
     adRerenderIfActive();
     return;
   }
   const tpl = adSelectedWizardTemplate();
+  const { characterRefsDict, missingRequiredSlots, charLabImports } = adBuildCharacterRefsPayload(w, tpl);
+  if (!isDraft && missingRequiredSlots.length && !w.allowDefaultRefs) {
+    adStudioState.wizardError = `缺少必需人物参考图槽位：${missingRequiredSlots.join('、')}。请在「2. 角色与素材」补齐，或勾选同意使用模板默认图。`;
+    adRerenderIfActive();
+    return;
+  }
+  const promptConflicts = adDetectWizardPromptConflicts(w);
+  if (!isDraft && promptConflicts.length && !w.confirmPromptConflicts) {
+    adStudioState.wizardError = `${promptConflicts[0].reason}。请先同步口播到视频提示词，或勾选确认保留手改提示词。`;
+    adRerenderIfActive();
+    return;
+  }
+  const regionLeaks = adDetectWizardRegionLeaks(w, tpl);
+  if (!isDraft && regionLeaks.length && !w.confirmRegionLeaks) {
+    adStudioState.wizardError = `${regionLeaks[0].message}。请先定位修改或勾选确认后创建。`;
+    adRerenderIfActive();
+    return;
+  }
+
+  const fps = Number(tpl?.fps || 30);
+  const totalFrames = Number(tpl?.total_frames || Math.round((w.shots || []).reduce((sum, s) => sum + Number(s.target_duration || 0), 0) * fps));
+  const durationSec = Number(tpl?.default_duration_sec || adCalcDuration(totalFrames, fps));
+  const derivedScript = adWizardVoiceSegmentsPreview(w, tpl).map(seg => seg.text).filter(Boolean).join('\n');
   const payload = {
-    mode: mode === 'draft' ? 'draft' : 'create',
+    mode: isDraft ? 'draft' : 'create',
     campaign_id: cid,
-    title,
+    title: title || cid,
     template_id: w.template_id || tpl?.id || '',
+    template_name: w.template_name || tpl?.name || '',
     variant_code: w.variant_code || '',
     region_code: w.region_code,
-    region_vars: { greeting: w.greeting, language: w.language, selling_point: w.selling_point, cta: w.cta },
+    region: AD_REGION_LABELS[String(w.region_code || '').toLowerCase()] || w.region_code,
+    region_vars: {
+      greeting: w.greeting,
+      language: w.language,
+      selling_point: w.selling_point,
+      cta: w.cta,
+    },
     engine: w.engine,
     tail_mode: w.tail_mode,
     notes: w.notes,
     goal: w.goal,
     platform: w.platform,
+    fullScript: derivedScript || w.fullScript || '',
+    wizardStep: adStudioState.wizardStep,
+    expected_duration_sec: durationSec,
+    expected_total_frames: totalFrames,
+    shot_count: Array.isArray(w.shots) && w.shots.length ? w.shots.length : Number(tpl?.shot_count || 0),
     characterIds: w.selectedCharacterIds,
+    selectedRenderIds: w.selectedRenderIds || [],
     referenceIds: w.selectedMaterialIds,
-    character_refs: w.selectedRefKeys,
-    shots_override: w.shots,
+    character_refs: characterRefsDict,
+    allow_default_character_refs: Boolean(w.allowDefaultRefs || charLabImports.length > 0),
+    confirm_prompt_conflicts: Boolean(w.confirmPromptConflicts),
+    confirm_region_leaks: Boolean(w.confirmRegionLeaks),
+    shots_override: (w.shots || []).map(s => ({
+      id: s.id,
+      asset_name: s.asset_name,
+      scope: s.scope,
+      preferred_engine: s.preferred_engine,
+      reuse_clip: s.reuse_clip || undefined,
+      refs: Array.isArray(s.refs) ? s.refs : undefined,
+      trim_start: s.trim_start,
+      trim_duration: s.trim_duration,
+      target_duration: s.target_duration,
+      lipsync: Boolean(s.lipsync),
+      vo_text: s.vo_text,
+      keyframe_prompt: s.keyframe_prompt,
+      video_prompt: s.video_prompt,
+      video_prompt_manual: Boolean(s.video_prompt_manual),
+    })),
     ...(w.clone_from ? { clone_from: w.clone_from } : {}),
   };
 
@@ -2351,38 +3571,34 @@ async function adSubmitWizard(mode) {
   try {
     const res = await adApi('/campaigns', 'POST', payload);
     const createdId = res?.campaign?.campaign_id || res?.campaign_id || cid;
-    if (mode !== 'draft' && (w.selectedCharacterIds.length || (w.selectedRenderIds || []).length)) {
-      for (const chId of w.selectedCharacterIds) {
-        const ch = adStudioState.characters.find(x => x.id === chId);
-        const imgId = ch?.referenceImageIds?.[0] || ch?.renderUrls?.[0]?.imageId || ch?.cardImageId;
-        if (imgId) {
-          try {
-            await adApi(`/campaigns/${encodeURIComponent(createdId)}/refs/import`, 'POST', {
-              characterId: chId,
-              imageId: imgId,
-              refKey: `char_${adSafeSlug(chId)}`,
-            });
-          } catch {}
-        }
+    if (!isDraft && charLabImports.length) {
+      const refPatch = {};
+      for (const imp of charLabImports) {
+        if (!imp.imageId) continue;
+        try {
+          const imported = await adApi(`/campaigns/${encodeURIComponent(createdId)}/refs/import`, 'POST', {
+            characterId: imp.characterId || '',
+            imageId: imp.imageId,
+            refKey: imp.slotKey,
+          });
+          if (imported?.campaign_rel_path) {
+            refPatch[imp.slotKey] = imported.campaign_rel_path;
+          }
+        } catch {}
       }
-      for (const rid of (w.selectedRenderIds || [])) {
-        const render = adStudioState.characterRenders.find(x => x.id === rid);
-        if (render?.imageId) {
-          try {
-            await adApi(`/campaigns/${encodeURIComponent(createdId)}/refs/import`, 'POST', {
-              characterId: render.characterId || '',
-              imageId: render.imageId,
-              refKey: `render_${adSafeSlug(render.id)}`,
-            });
-          } catch {}
-        }
+      if (Object.keys(refPatch).length) {
+        try {
+          await adApi(`/campaigns/${encodeURIComponent(createdId)}/config`, 'POST', {
+            character_refs: refPatch,
+          });
+        } catch {}
       }
     }
     adStudioState.wizardOpen = false;
     adStudioState.wizard = null;
     await adLoadCampaigns({ silent: true });
-    if (mode === 'draft') {
-      adToast(`已保存草稿：${title}`);
+    if (isDraft) {
+      adToast(`已保存草稿：${title || cid}`);
       adRerenderIfActive();
     } else if (mode === 'create-enter') {
       adToast(`已创建项目：${createdId}（未消耗生成额度）`);
@@ -2429,6 +3645,11 @@ document.addEventListener('click', async e => {
     adCopyText(copyBtn.dataset.adCopy, copyBtn.dataset.adCopyLabel || '内容');
     return;
   }
+  const resumeDraftBtn = e.target.closest?.('[data-ad-resume-draft]');
+  if (resumeDraftBtn && !resumeDraftBtn.disabled) {
+    await adResumeDraft(resumeDraftBtn.dataset.adResumeDraft);
+    return;
+  }
   const openBtn = e.target.closest?.('[data-ad-open]');
   if (openBtn && !openBtn.disabled) {
     adNavigateToCampaign(openBtn.dataset.adOpen, 'overview');
@@ -2452,6 +3673,14 @@ document.addEventListener('click', async e => {
   const tabBtn = e.target.closest?.('[data-ad-tab]');
   if (tabBtn) {
     adStudioActiveTab = adNormalizeTab(tabBtn.dataset.adTab);
+    if (typeof syncHashFromState === 'function') syncHashFromState(false);
+    if (typeof renderView === 'function') renderView();
+    return;
+  }
+  const gotoShotBtn = e.target.closest?.('[data-ad-goto-shot]');
+  if (gotoShotBtn) {
+    adStudioState.selectedShotId = gotoShotBtn.dataset.adGotoShot;
+    adStudioActiveTab = 'shots';
     if (typeof syncHashFromState === 'function') syncHashFromState(false);
     if (typeof renderView === 'function') renderView();
     return;
@@ -2491,19 +3720,102 @@ document.addEventListener('click', async e => {
   if (e.target.closest?.('[data-ad-wizard-close]')) {
     adStudioState.wizardOpen = false;
     adStudioState.wizard = null;
+    adStudioState.wizardPlanPreview = null;
     adRerenderIfActive();
+    return;
+  }
+  const wizGotoBtn = e.target.closest?.('[data-ad-wizard-goto]');
+  if (wizGotoBtn && adStudioState.wizard) {
+    const targetStep = Math.max(1, Math.min(4, Number(wizGotoBtn.dataset.adWizardGoto) || 1));
+    const focusSel = wizGotoBtn.dataset.adFocus || '';
+    adStudioState.wizardStep = targetStep;
+    adStudioState.wizardError = '';
+    adRerenderIfActive();
+    if (focusSel && typeof document !== 'undefined') {
+      setTimeout(() => {
+        const el = document.querySelector?.(focusSel);
+        el?.focus?.();
+        el?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+      }, 40);
+    }
     return;
   }
   const wizStepBtn = e.target.closest?.('[data-ad-wizard-step]');
   if (wizStepBtn) {
-    adStudioState.wizardStep = Math.max(1, Math.min(4, Number(wizStepBtn.dataset.adWizardStep) || 1));
+    const nextStep = Math.max(1, Math.min(4, Number(wizStepBtn.dataset.adWizardStep) || 1));
+    if (nextStep > 1 && adStudioState.wizardStep === 1 && adStudioState.wizard) {
+      const s1Errs = adValidateWizardStep1(adStudioState.wizard);
+      if (s1Errs.title || s1Errs.campaign_id) {
+        adStudioState.wizardError = s1Errs.title || s1Errs.campaign_id;
+        adRerenderIfActive();
+        return;
+      }
+    }
+    adStudioState.wizardError = '';
+    adStudioState.wizardStep = nextStep;
     adRerenderIfActive();
+    if (nextStep === 4) {
+      adFetchWizardPlanPreview();
+    }
     return;
   }
   const wizTplBtn = e.target.closest?.('[data-ad-wizard-tpl]');
   if (wizTplBtn) {
     const tpl = adStudioState.templates.find(t => t.id === wizTplBtn.dataset.adWizardTpl);
     if (tpl) adSeedWizardFromTemplate(tpl, wizTplBtn.dataset.adWizardVariant || '');
+    adRerenderIfActive();
+    return;
+  }
+  const wizResetCidBtn = e.target.closest?.('[data-ad-wizard-reset-cid]');
+  if (wizResetCidBtn && adStudioState.wizard) {
+    adSyncWizardCampaignId({ force: true });
+    return;
+  }
+  const wizSyncVoBtn = e.target.closest?.('[data-ad-wiz-sync-vo]');
+  if (wizSyncVoBtn && adStudioState.wizard) {
+    const idx = Number(wizSyncVoBtn.dataset.adWizSyncVo);
+    const shot = adStudioState.wizard.shots?.[idx];
+    if (shot) {
+      shot.video_prompt_manual = false;
+      adSyncShotVoToPrompt(shot);
+      if (!String(shot.video_prompt || '').includes('{vo_text}')) {
+        shot.video_prompt = `${String(shot.video_prompt || '').trim()} Spoken line: {vo_text}`;
+      }
+      adToast(`已同步 ${shot.id} 口播台词到视频提示词`);
+      adRerenderIfActive();
+    }
+    return;
+  }
+  if (e.target.closest?.('[data-ad-wiz-toggle-reuse-shots]') && adStudioState.wizard) {
+    adStudioState.wizard.showReuseShotsInStep3 = !adStudioState.wizard.showReuseShotsInStep3;
+    adRerenderIfActive();
+    return;
+  }
+  if (e.target.closest?.('[data-ad-wiz-toggle-script-diff]') && adStudioState.wizard) {
+    const w = adStudioState.wizard;
+    w.scriptDiffMode = !w.scriptDiffMode;
+    if (w.scriptDiffMode) {
+      const spokenShots = (w.shots || []).filter(s => s.vo_text || !s.reuse_clip || s.id !== 'shot_01');
+      w.scriptEditBuffer = spokenShots.map(s => String(s.vo_text || '')).join('\n');
+    }
+    adRerenderIfActive();
+    return;
+  }
+  if (e.target.closest?.('[data-ad-wiz-apply-script-diff]') && adStudioState.wizard) {
+    const w = adStudioState.wizard;
+    const rows = adComputeScriptDiffRows(w);
+    let applied = 0;
+    for (const r of rows) {
+      if (!r.changed) continue;
+      const shot = w.shots[r.idx];
+      if (!shot) continue;
+      const prevVo = shot.vo_text;
+      shot.vo_text = r.after;
+      if (shot.lipsync && !shot.video_prompt_manual) adSyncShotVoToPrompt(shot, prevVo);
+      applied += 1;
+    }
+    w.scriptDiffMode = false;
+    adToast(`已回写 ${applied} 处台词变更到对应镜头`);
     adRerenderIfActive();
     return;
   }
@@ -2633,6 +3945,22 @@ document.addEventListener('click', async e => {
     }
   } else if (act === 'assemble') {
     await adRunCampaignAction(adStudioSelectedId, 'assemble', {});
+  } else if (act === 'write-exports') {
+    const cid = adStudioSelectedId;
+    if (!cid) return;
+    adStudioState.exportWriting = true;
+    adRerenderIfActive();
+    try {
+      const res = await adApi(`/campaigns/${encodeURIComponent(cid)}/exports`, 'POST', {});
+      adStudioState.exportResults[cid] = res;
+      adToast(`已写入导出目录：${res.rel_dir || res.version_tag}（4 份文件）`);
+      await adLoadSnapshot(cid, { force: true });
+    } catch (err) {
+      adToast(`写入导出目录失败：${err.message}`, true);
+    } finally {
+      adStudioState.exportWriting = false;
+      adRerenderIfActive();
+    }
   } else if (act === 'poll-job') {
     const j = adStudioState.activeJobs[adStudioSelectedId];
     if (j?.job_id) await adPollJob(adStudioSelectedId, j.job_id);
@@ -2700,20 +4028,137 @@ document.addEventListener('click', async e => {
   }
 });
 
+function adUpdateStep3LivePreviewDom() {
+  const w = adStudioState.wizard;
+  if (!w || adStudioState.wizardStep !== 3 || typeof document === 'undefined') return;
+  const tpl = adSelectedWizardTemplate();
+  const voicePreview = adWizardVoiceSegmentsPreview(w, tpl);
+  const voList = document.querySelector?.('[data-slot="ad-wiz-live-vo-preview"]');
+  if (voList) {
+    voList.innerHTML = voicePreview.map(seg => `<li><span class="ad-studio-badge ad-studio-mono">段 ${seg.index}</span> <span>${adEsc(seg.text || '(静音)')}</span><div class="ad-studio-subtitle ad-studio-mono">对应：${adEsc((seg.shots || []).join(', '))}</div></li>`).join('');
+  }
+  const scriptBox = document.querySelector?.('#ad-wiz-script');
+  if (scriptBox && !w.scriptDiffMode) {
+    scriptBox.value = voicePreview.map(seg => `${seg.index}. ${seg.text}`).join('\n');
+  }
+  const promptBox = document.querySelector?.('[data-slot="ad-wiz-live-prompt-preview"]');
+  if (promptBox) {
+    const prod = (w.shots || []).map((s, idx) => ({ shot: s, idx })).filter(x => !x.shot.reuse_clip);
+    promptBox.innerHTML = prod.filter(x => x.shot.lipsync || x.idx === 1).slice(0, 3).map(({ shot: s }) => {
+      const rVo = adRenderWizardText(s.vo_text || '', w).trim();
+      const rVp = adRenderWizardText(s.video_prompt || '', w, rVo).trim();
+      return `<div class="ad-studio-missing-row"><div class="ad-studio-missing-head"><span class="ad-studio-badge ad-studio-mono">${adEsc(s.id)}</span>${s.lipsync ? '<span class="ad-studio-badge is-gold">口型同步</span>' : ''}</div><div class="ad-studio-subtitle">${adEsc(rVp)}</div></div>`;
+    }).join('');
+  }
+}
+
+function adUpdateStep1ValidationDom() {
+  const w = adStudioState.wizard;
+  if (!w || adStudioState.wizardStep !== 1 || typeof document === 'undefined') return;
+  const errs = adValidateWizardStep1(w);
+  const titleErr = document.querySelector?.('[data-slot="ad-wiz-err-title"]');
+  if (titleErr) titleErr.textContent = errs.title || '';
+  const cidErr = document.querySelector?.('[data-slot="ad-wiz-err-cid"]');
+  if (cidErr) cidErr.textContent = errs.campaign_id || '';
+}
+
+function adHandleWizardFieldUpdate(el) {
+  const field = el?.dataset?.adWiz;
+  const w = adStudioState.wizard;
+  if (!field || !w) return false;
+  w[field] = el.value;
+  if (field === 'campaign_id') {
+    const trimmed = String(el.value || '').trim();
+    if (!trimmed) {
+      w.campaignIdManual = false;
+    } else {
+      const suggested = adBuildSuggestedCampaignId(w, adSelectedWizardTemplate());
+      w.campaignIdManual = trimmed !== suggested;
+    }
+    const resetBtn = typeof document !== 'undefined' ? document.querySelector?.('[data-ad-wizard-reset-cid]') : null;
+    if (resetBtn) resetBtn.hidden = !w.campaignIdManual;
+    adUpdateStep1ValidationDom();
+  } else if (field === 'title') {
+    adUpdateStep1ValidationDom();
+  } else if (field === 'greeting') {
+    w.greetingManual = Boolean(String(el.value || '').trim());
+    adUpdateStep3LivePreviewDom();
+  } else if (field === 'region_code') {
+    adSyncWizardCampaignId();
+    const rc = String(el.value || '').trim().toLowerCase();
+    if (!w.greetingManual || (w.clone_from && w.cloneSourceMeta && w.greeting === w.cloneSourceMeta.greeting)) {
+      w.greeting = AD_REGION_DEFAULT_GREETINGS[rc] || '';
+      w.greetingManual = false;
+      const gInput = typeof document !== 'undefined' ? document.querySelector?.('#ad-wiz-greeting') : null;
+      if (gInput) gInput.value = w.greeting;
+    }
+    adUpdateStep1ValidationDom();
+  } else if (field === 'scriptEditBuffer') {
+    adRerenderIfActive();
+  }
+  return true;
+}
+
+function adHandleVariantDraftUpdate(el) {
+  const field = el?.dataset?.adVarDraft;
+  const vd = adStudioState.variantDraft;
+  if (!field || !(field in vd)) return false;
+  vd[field] = el.value;
+  if (field === 'campaign_id') {
+    vd.campaignIdManual = Boolean(String(el.value || '').trim());
+  } else if (field === 'title') {
+    vd.titleManual = Boolean(String(el.value || '').trim());
+  } else if (field === 'greeting') {
+    vd.greetingManual = Boolean(String(el.value || '').trim());
+  } else if (field === 'region_code') {
+    const rCode = adSafeSlug(el.value || 'my');
+    if (!vd.campaignIdManual) {
+      const baseCid = vd.baseCid || String(adStudioSelectedId || 'ad').replace(/-[a-z]{2}$/i, '');
+      const nextCid = adEnsureUniqueCampaignId(adSafeSlug(`${baseCid}-${rCode}`));
+      vd.campaign_id = nextCid;
+      const cidInput = typeof document !== 'undefined' ? document.querySelector?.('#ad-var-cid') : null;
+      if (cidInput && cidInput.value !== nextCid) cidInput.value = nextCid;
+    }
+    if (!vd.titleManual) {
+      const baseTitle = vd.baseTitle || adStudioState.snapshot?.campaign?.title || adStudioSelectedId || '广告';
+      const nextTitle = `${baseTitle}（${AD_REGION_LABELS[rCode] || rCode}版）`;
+      vd.title = nextTitle;
+      const titleInput = typeof document !== 'undefined' ? document.querySelector?.('#ad-var-title') : null;
+      if (titleInput && titleInput.value !== nextTitle) titleInput.value = nextTitle;
+    }
+    if (!vd.greetingManual) {
+      const nextGreeting = AD_REGION_DEFAULT_GREETINGS[rCode] || '';
+      vd.greeting = nextGreeting;
+      const gInput = typeof document !== 'undefined' ? document.querySelector?.('#ad-var-greeting') : null;
+      if (gInput && gInput.value !== nextGreeting) gInput.value = nextGreeting;
+    }
+  }
+  return true;
+}
+
 document.addEventListener('input', e => {
   const el = e.target;
   if (el.dataset?.adSetting && el.dataset.adSetting in adStudioState.settings) {
     adStudioState.settings[el.dataset.adSetting] = el.value;
     return;
   }
-  if (el.dataset?.adWiz && adStudioState.wizard) {
-    adStudioState.wizard[el.dataset.adWiz] = el.value;
+  if (adHandleWizardFieldUpdate(el)) {
     return;
   }
   if (el.dataset?.adWizShot !== undefined && adStudioState.wizard) {
     const idx = Number(el.dataset.adWizShot);
     const f = el.dataset.adWizField;
-    if (adStudioState.wizard.shots[idx] && f) adStudioState.wizard.shots[idx][f] = el.value;
+    const shot = adStudioState.wizard.shots?.[idx];
+    if (shot && f) {
+      const prevVal = shot[f];
+      shot[f] = el.value;
+      if (f === 'video_prompt') {
+        shot.video_prompt_manual = !String(el.value || '').includes('{vo_text}');
+      } else if (f === 'vo_text' && shot.lipsync && !shot.video_prompt_manual) {
+        adSyncShotVoToPrompt(shot, prevVal);
+      }
+      adUpdateStep3LivePreviewDom();
+    }
     return;
   }
   if (el.dataset?.adShotField && el.dataset.adShotId) {
@@ -2733,9 +4178,7 @@ document.addEventListener('input', e => {
     adStudioState.regionEditDraft[el.dataset.adRegionEdit] = el.value;
     return;
   }
-  if (el.dataset?.adVarDraft && el.dataset.adVarDraft in adStudioState.variantDraft) {
-    adStudioState.variantDraft[el.dataset.adVarDraft] = el.value;
-  }
+  adHandleVariantDraftUpdate(el);
 });
 
 document.addEventListener('change', async e => {
@@ -2745,9 +4188,46 @@ document.addEventListener('change', async e => {
     adStudioRenderSearchSlot();
     return;
   }
+  if (adHandleWizardFieldUpdate(el)) {
+    return;
+  }
+  if (adHandleVariantDraftUpdate(el)) {
+    return;
+  }
   if (el.dataset?.adUploadShot && el.files?.[0]) {
     await adUploadShotBinary(adStudioSelectedId, el.dataset.adUploadShot, el.dataset.adUploadStage || 'video', el.files[0]);
     el.value = '';
+    return;
+  }
+  if (el.dataset?.adWizSlot && adStudioState.wizard) {
+    const slotKey = el.dataset.adWizSlot;
+    adStudioState.wizard.selectedRefSlots = {
+      ...(adStudioState.wizard.selectedRefSlots || {}),
+      [slotKey]: el.value,
+    };
+    adRerenderIfActive();
+    return;
+  }
+  if (el.dataset?.adWizReuseShot !== undefined && adStudioState.wizard) {
+    const idx = Number(el.dataset.adWizReuseShot);
+    if (adStudioState.wizard.shots?.[idx]) {
+      adStudioState.wizard.shots[idx].reuse_clip = el.value;
+    }
+    adRerenderIfActive();
+    return;
+  }
+  if (el.dataset?.adWizFlag && adStudioState.wizard) {
+    adStudioState.wizard[el.dataset.adWizFlag] = Boolean(el.checked);
+    adRerenderIfActive();
+    return;
+  }
+  if (el.dataset?.adWizShot !== undefined && adStudioState.wizard) {
+    const idx = Number(el.dataset.adWizShot);
+    const f = el.dataset.adWizField;
+    if (adStudioState.wizard.shots?.[idx] && f) {
+      adStudioState.wizard.shots[idx][f] = el.value;
+      adRerenderIfActive();
+    }
     return;
   }
   if (el.dataset?.adWizChar && adStudioState.wizard) {

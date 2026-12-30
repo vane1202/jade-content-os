@@ -805,3 +805,528 @@ test('Phase 2 routes: templates, draft/create, config/impact, preflight, binary 
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('wizard and region-variant forms auto-sync campaign_id with region/template changes while preserving manual edits and avoiding collisions', () => {
+  const domInputs = {
+    '#ad-wiz-cid': { value: '' },
+    '[data-ad-wizard-reset-cid]': { hidden: true },
+    '#ad-var-cid': { value: '' },
+    '#ad-var-title': { value: '' },
+  };
+  const listeners = {};
+  const ctx = {
+    esc: s => String(s ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;'),
+    URL,
+    URLSearchParams,
+    document: {
+      addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
+      querySelector: sel => domInputs[sel] || null,
+    },
+    window: { addEventListener() {} },
+    location: { origin: 'http://127.0.0.1:4318', hash: '#/adStudio' },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    setInterval() {},
+    setTimeout,
+    clearTimeout,
+    queueMicrotask() {},
+  };
+  vm.createContext(ctx);
+  vm.runInContext(
+    fs.readFileSync(new URL('../src/ad-studio/models.js', import.meta.url), 'utf8').replaceAll('export ', ''),
+    ctx,
+  );
+  vm.runInContext(
+    fs.readFileSync(new URL('../src/ad-studio/client.js', import.meta.url), 'utf8'),
+    ctx,
+  );
+
+  vm.runInContext(`
+    adStudioCampaignList = [
+      { campaign_id: 'nz-model-a-custom', title: 'NZ 已有' }
+    ];
+    adStudioState.templates = [
+      { id: 'model-a', name: 'Model A', variants: [{ code: 'custom' }, { code: 'universal' }], shots: [] },
+      { id: 'j18', name: 'J18', variants: [{ code: 'A' }, { code: 'B' }], shots: [] },
+    ];
+    adStudioState.wizard = {
+      clone_from: '',
+      title: '',
+      campaign_id: '',
+      campaignIdManual: false,
+      template_id: '',
+      variant_code: '',
+      tail_mode: 'universal',
+      region_code: 'sg',
+      shots: [],
+    };
+    adSeedWizardFromTemplate(adStudioState.templates[0]);
+  `, ctx);
+
+  const state = vm.runInContext('adStudioState', ctx);
+
+  // Initial seed: sg-model-a-custom
+  assert.equal(state.wizard.campaign_id, 'sg-model-a-custom');
+  assert.equal(domInputs['#ad-wiz-cid'].value, 'sg-model-a-custom');
+
+  // Switch region to 'my' -> syncs automatically to my-model-a-custom
+  for (const fn of listeners.change) fn({ target: { dataset: { adWiz: 'region_code' }, value: 'my' } });
+  assert.equal(state.wizard.campaign_id, 'my-model-a-custom');
+  assert.equal(domInputs['#ad-wiz-cid'].value, 'my-model-a-custom');
+
+  // Switch region to 'nz' where nz-model-a-custom already exists -> avoids collision with -2
+  for (const fn of listeners.change) fn({ target: { dataset: { adWiz: 'region_code' }, value: 'nz' } });
+  assert.equal(state.wizard.campaign_id, 'nz-model-a-custom-2');
+  assert.equal(domInputs['#ad-wiz-cid'].value, 'nz-model-a-custom-2');
+
+  // Switch template to j18 (A) -> syncs automatically to nz-j18-a
+  vm.runInContext('adSeedWizardFromTemplate(adStudioState.templates[1], "A");', ctx);
+  assert.equal(state.wizard.campaign_id, 'nz-j18-a');
+  assert.equal(domInputs['#ad-wiz-cid'].value, 'nz-j18-a');
+
+  // Manual edit -> preserved when changing region afterwards
+  for (const fn of listeners.input) fn({ target: { dataset: { adWiz: 'campaign_id' }, value: 'kl-jade-special' } });
+  assert.equal(state.wizard.campaignIdManual, true);
+  assert.equal(domInputs['[data-ad-wizard-reset-cid]'].hidden, false);
+  for (const fn of listeners.change) fn({ target: { dataset: { adWiz: 'region_code' }, value: 'hk' } });
+  assert.equal(state.wizard.campaign_id, 'kl-jade-special');
+
+  // Force reset restores automatic sync
+  vm.runInContext('adSyncWizardCampaignId({ force: true });', ctx);
+  assert.equal(state.wizard.campaignIdManual, false);
+  assert.equal(state.wizard.campaign_id, 'hk-j18-a');
+  assert.equal(domInputs['#ad-wiz-cid'].value, 'hk-j18-a');
+  assert.equal(domInputs['[data-ad-wizard-reset-cid]'].hidden, true);
+
+  // Variant draft (detail page clone region) auto-syncs campaign_id and title
+  vm.runInContext(`
+    adStudioSelectedId = 'sg-model-a';
+    adStudioState.variantDraft = {
+      baseCid: 'sg-model-a',
+      baseTitle: '新加坡源头翡翠',
+      campaign_id: 'sg-model-a-my',
+      campaignIdManual: false,
+      title: '新加坡源头翡翠（马来西亚版）',
+      titleManual: false,
+      region_code: 'my',
+      greeting: '',
+      language: 'zh-CN',
+    };
+  `, ctx);
+  for (const fn of listeners.change) fn({ target: { dataset: { adVarDraft: 'region_code' }, value: 'tw' } });
+  assert.equal(state.variantDraft.campaign_id, 'sg-model-a-tw');
+  assert.equal(domInputs['#ad-var-cid'].value, 'sg-model-a-tw');
+  assert.equal(state.variantDraft.title, '新加坡源头翡翠（台湾版）');
+  assert.equal(domInputs['#ad-var-title'].value, '新加坡源头翡翠（台湾版）');
+});
+
+test('P0-3 draft persistence and resume: draft row keeps metadata, resumes full wizard state, updates same id, and promotes without duplicates', async () => {
+  const tmp = makeTempDir('jade-ad-p0-draft-');
+  try {
+    const adStudio = createAdStudio({
+      root: tmp,
+      localDataDir: path.join(tmp, 'local-data'),
+      deps: {
+        detectEnvironment: async () => ({ ready: true, python: { ok: true }, ffmpeg: { ok: true }, ffprobe: { ok: true } }),
+        fetchImpl: async (url, init) => {
+          const u = String(url);
+          if (u.endsWith('/api/campaigns')) {
+            return new Response(JSON.stringify({ campaigns: [], regions: [] }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          if (u.endsWith('/api/campaigns/create')) {
+            const body = JSON.parse(init?.body || '{}');
+            return new Response(JSON.stringify({ ok: true, campaign_id: body.campaign_id, created: true }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          return new Response(JSON.stringify({ error: 'not found' }), {
+            status: 404,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        },
+      },
+    });
+    const wbDir = path.join(tmp, 'wb');
+    fs.mkdirSync(wbDir, { recursive: true });
+    fs.writeFileSync(path.join(wbDir, '.workbench-service.json'), JSON.stringify({ pid: 1, port: 18710, token: 'tok-draft' }));
+    adStudio.storage.saveConfig({ workbenchDir: wbDir, workbenchUrl: 'http://127.0.0.1:18710' });
+
+    // 1. Save a draft at step 3 with J18 B fields, custom shot_02 vo_text, goal/platform/fullScript
+    const saveDraft = await invokeRouterHttp(adStudio.handleRequest, 'POST', '/api/ad-studio/campaigns', {
+      body: {
+        mode: 'draft',
+        campaign_id: 'qa-au-j18-draft',
+        title: '澳洲 J18 B 草稿',
+        template_id: 'j18-v1',
+        template_name: 'J18 翡翠询价广告',
+        variant_code: 'B',
+        region_code: 'au',
+        region: '澳大利亚',
+        engine: 'flow',
+        tail_mode: 'universal',
+        goal: '澳洲私信询价',
+        platform: 'TikTok AU',
+        notes: '保留第2镜新口播',
+        fullScript: '澳洲的朋友，买翡翠先看什么？',
+        wizardStep: 3,
+        expected_duration_sec: 18.533,
+        expected_total_frames: 556,
+        shot_count: 13,
+        region_vars: { greeting: '澳洲的朋友', language: 'zh-CN', selling_point: '实拍量尺寸', cta: '截图私信' },
+        character_refs: { close: '../nz-model-a/refs/dayuan_v2_closeup.png', front: '../nz-model-a/refs/dayuan_v2_front.png' },
+        shots_override: [
+          { id: 'shot_02', vo_text: '{greeting}，买翡翠先看什么？', lipsync: true, preferred_engine: 'flow' },
+        ],
+      },
+    });
+    assert.equal(saveDraft.status, 200);
+
+    // 2. Refresh campaigns list -> draft shows real template/duration/shotCount and preserves full draftState
+    const listed = await invokeRouterHttp(adStudio.handleRequest, 'GET', '/api/ad-studio/campaigns');
+    assert.equal(listed.status, 200);
+    const row = listed.json().campaigns.find(c => c.campaign_id === 'qa-au-j18-draft');
+    assert.ok(row, 'draft row must be listed');
+    assert.equal(row.source, 'draft');
+    assert.equal(row.template_name, 'J18 翡翠询价广告');
+    assert.equal(row.expected_duration_sec, 18.533);
+    assert.equal(row.shot_count, 13);
+    assert.equal(row.localMeta?.draftState?.wizardStep, 3);
+    assert.equal(row.localMeta?.draftState?.goal, '澳洲私信询价');
+    assert.equal(row.localMeta?.draftState?.platform, 'TikTok AU');
+    assert.equal(row.localMeta?.draftState?.fullScript, '澳洲的朋友，买翡翠先看什么？');
+    assert.equal(row.localMeta?.draftState?.shots_override?.[0]?.vo_text, '{greeting}，买翡翠先看什么？');
+
+    // 3. Client table renders an enabled "继续编辑" action for source==='draft' and resumes state into wizard
+    const ctx = {
+      esc: s => String(s ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;'),
+      URL,
+      URLSearchParams,
+      document: { addEventListener() {}, querySelector: () => null },
+      window: { addEventListener() {} },
+      location: { origin: 'http://127.0.0.1:4318', hash: '#/adStudio' },
+      localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+      setInterval() {},
+      setTimeout,
+      clearTimeout,
+      queueMicrotask() {},
+      fetch: async () => new Response(JSON.stringify({ templates: [], characters: [], renders: [], character_refs: [], reuse_clips: [] }), { status: 200 }),
+    };
+    vm.createContext(ctx);
+    vm.runInContext(
+      fs.readFileSync(new URL('../src/ad-studio/models.js', import.meta.url), 'utf8').replaceAll('export ', ''),
+      ctx,
+    );
+    vm.runInContext(
+      fs.readFileSync(new URL('../src/ad-studio/client.js', import.meta.url), 'utf8'),
+      ctx,
+    );
+    ctx.__draftRow = row;
+    vm.runInContext(`
+      adStudioCampaignList = [__draftRow];
+      adStudioState.campaignsLoaded = true;
+      adStudioState.templatesLoaded = true;
+      adStudioState.charactersLoaded = true;
+      adStudioState.libraryLoaded = true;
+    `, ctx);
+    const tableHtml = vm.runInContext('adCampaignTableHtml()', ctx);
+    assert.match(tableHtml, /data-ad-resume-draft="qa-au-j18-draft"/, 'draft row must render a dedicated resume-draft button');
+    assert.doesNotMatch(tableHtml, /data-ad-open="qa-au-j18-draft"[^>]*disabled/, 'draft link should resume editing rather than stay dead');
+
+    await vm.runInContext('adResumeDraft("qa-au-j18-draft")', ctx);
+    const wiz = vm.runInContext('({ open: adStudioState.wizardOpen, step: adStudioState.wizardStep, w: adStudioState.wizard })', ctx);
+    assert.equal(wiz.open, true);
+    assert.equal(wiz.step, 3);
+    assert.equal(wiz.w.region_code, 'au');
+    assert.equal(wiz.w.variant_code, 'B');
+    assert.equal(wiz.w.goal, '澳洲私信询价');
+    assert.equal(wiz.w.platform, 'TikTok AU');
+    assert.equal(wiz.w.greeting, '澳洲的朋友');
+    assert.equal(wiz.w.shots.find(s => s.id === 'shot_02')?.vo_text, '{greeting}，买翡翠先看什么？');
+
+    // 4. Re-saving draft updates in place and promoting to create leaves no duplicate record
+    const resaved = await invokeRouterHttp(adStudio.handleRequest, 'POST', '/api/ad-studio/campaigns', {
+      body: { mode: 'draft', campaign_id: 'qa-au-j18-draft', title: '澳洲 J18 B 草稿 v2', wizardStep: 4 },
+    });
+    assert.equal(resaved.status, 200);
+    assert.equal(adStudio.storage.readStore().campaigns.filter(c => c.campaignId === 'qa-au-j18-draft').length, 1);
+
+    const promoted = await invokeRouterHttp(adStudio.handleRequest, 'POST', '/api/ad-studio/campaigns', {
+      body: {
+        mode: 'create',
+        campaign_id: 'qa-au-j18-draft',
+        title: '澳洲 J18 B 正式版',
+        template_id: 'j18-v1',
+        variant_code: 'B',
+        region_code: 'au',
+      },
+    });
+    assert.equal(promoted.status, 200);
+    const afterStore = adStudio.storage.readStore().campaigns.filter(c => c.campaignId === 'qa-au-j18-draft');
+    assert.equal(afterStore.length, 1, 'promoting draft to campaign must not create duplicate record');
+    assert.equal(afterStore[0].draft, false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('P0-2 client wizard submits character_refs as slot dict, blocks missing required ref without consent, and submits per-shot reuse_clip overrides', async () => {
+  const capturedPosts = [];
+  const ctx = {
+    esc: s => String(s ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;'),
+    URL,
+    URLSearchParams,
+    document: { addEventListener() {}, querySelector: () => null },
+    window: { addEventListener() {} },
+    location: { origin: 'http://127.0.0.1:4318', hash: '#/adStudio' },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    setInterval() {},
+    setTimeout,
+    clearTimeout,
+    queueMicrotask() {},
+    toast() {},
+    fetch: async (url, init) => {
+      if (init?.method === 'POST' && String(url).endsWith('/api/ad-studio/campaigns')) {
+        capturedPosts.push(JSON.parse(init.body));
+        return new Response(JSON.stringify({ ok: true, campaign_id: 'au-j18-asset-test' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ campaigns: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(
+    fs.readFileSync(new URL('../src/ad-studio/models.js', import.meta.url), 'utf8').replaceAll('export ', ''),
+    ctx,
+  );
+  vm.runInContext(
+    fs.readFileSync(new URL('../src/ad-studio/client.js', import.meta.url), 'utf8'),
+    ctx,
+  );
+
+  vm.runInContext(`
+    adStudioState.templates = [{
+      id: 'j18-v1',
+      name: 'J18 翡翠询价广告',
+      fps: 30,
+      total_frames: 556,
+      shot_count: 13,
+      qa_samples: 39,
+      tail_modes: ['universal'],
+      variants: [{ code: 'B', name: 'B版' }],
+      character_refs: [
+        { key: 'close', config_path: '../nz-model-a/refs/dayuan_v2_closeup.png', exists: true },
+        { key: 'front', config_path: '../nz-model-a/refs/dayuan_v2_front.png', exists: true },
+      ],
+      shots: [
+        { id: 'shot_01', scope: 'global', reuse_clip: '../global-assets/clips/global_product_004.mp4', target_duration: 0.87, vo_text: '' },
+        { id: 'shot_02', scope: 'region', preferred_engine: 'flow', lipsync: true, refs: ['close', 'front'], target_duration: 2.7, vo_text: '{greeting}，买翡翠先看什么？', keyframe_prompt: 'kf', video_prompt: 'vid {vo_text}' },
+        { id: 'shot_04', scope: 'global', reuse_clip: '../global-assets/clips/global_product_004.mp4', target_duration: 1.4, vo_text: '手镯、吊坠，' },
+      ],
+    }];
+    adStudioState.library = {
+      character_refs: [
+        { asset_id: 'dayuan_v2_closeup', filename: 'dayuan_v2_closeup.png', relative_path: 'nz-model-a/refs/dayuan_v2_closeup.png', sha256: 'a'.repeat(64) },
+        { asset_id: 'dayuan_v2_front', filename: 'dayuan_v2_front.png', relative_path: 'nz-model-a/refs/dayuan_v2_front.png', sha256: 'b'.repeat(64) },
+      ],
+      reuse_clips: [
+        { asset_id: 'global_product_004', filename: 'global_product_004.mp4', relative_path: 'global-assets/clips/global_product_004.mp4', sha256: 'c'.repeat(64) },
+        { asset_id: 'global_product_006', filename: 'global_product_006.mp4', relative_path: 'global-assets/clips/global_product_006.mp4', sha256: 'd'.repeat(64) },
+      ],
+    };
+    adStudioState.wizardOpen = true;
+    adStudioState.wizardStep = 4;
+    adStudioState.wizard = {
+      clone_from: '',
+      title: '澳洲素材槽位测试',
+      campaign_id: 'au-j18-asset-test',
+      campaignIdManual: true,
+      template_id: 'j18-v1',
+      variant_code: 'B',
+      tail_mode: 'universal',
+      engine: 'flow',
+      region_code: 'au',
+      language: 'zh-CN',
+      greeting: '澳洲的朋友',
+      notes: '',
+      goal: '',
+      platform: '',
+      selling_point: '',
+      cta: '',
+      fullScript: '',
+      selectedCharacterIds: [],
+      selectedRenderIds: [],
+      selectedRefKeys: ['dayuan_v2_front.png'],
+      selectedRefSlots: { close: '', front: '../nz-model-a/refs/dayuan_v2_front.png' },
+      allowDefaultRefs: false,
+      selectedMaterialIds: [],
+      selectedReuseClips: [],
+      shots: [],
+    };
+    adSeedWizardFromTemplate(adStudioState.templates[0], 'B');
+    adStudioState.wizard.selectedRefSlots = { close: '', front: '../nz-model-a/refs/dayuan_v2_front.png' };
+    adStudioState.wizard.shots[2].reuse_clip = '../global-assets/clips/global_product_006.mp4';
+  `, ctx);
+
+  // Missing required slot "close" without consent -> blocked before POST
+  await vm.runInContext('adSubmitWizard("create")', ctx);
+  assert.equal(capturedPosts.length, 0, 'missing required ref slot without consent must block create');
+  const errText = vm.runInContext('adStudioState.wizardError', ctx);
+  assert.match(errText, /close/, 'wizardError must list missing required slot');
+
+  // Fill "close" slot -> submits character_refs as object dict and shots_override with reuse_clip
+  vm.runInContext(`
+    adStudioState.wizard.selectedRefSlots.close = '../nz-model-a/refs/dayuan_v2_closeup.png';
+  `, ctx);
+  await vm.runInContext('adSubmitWizard("create")', ctx);
+  assert.equal(capturedPosts.length, 1);
+  const sent = capturedPosts[0];
+  assert.equal(Array.isArray(sent.character_refs), false, 'character_refs must be a slot dict, not an array');
+  assert.deepEqual(sent.character_refs, {
+    close: '../nz-model-a/refs/dayuan_v2_closeup.png',
+    front: '../nz-model-a/refs/dayuan_v2_front.png',
+  });
+  const shot04 = sent.shots_override.find(s => s.id === 'shot_04');
+  assert.equal(shot04.reuse_clip, '../global-assets/clips/global_product_006.mp4');
+});
+
+test('P1 & P2 client behaviors: unified engine plan, cross-region clone diff, Step 1 validation, auto-focus first missing shot, delivery gate & trackable exports', async () => {
+  const ctx = {
+    esc: s => String(s ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;'),
+    URL,
+    URLSearchParams,
+    document: { addEventListener() {}, querySelector: () => null },
+    window: { addEventListener() {} },
+    location: { origin: 'http://127.0.0.1:4318', hash: '#/adStudio' },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    setInterval() {},
+    setTimeout,
+    clearTimeout,
+    queueMicrotask() {},
+    toast() {},
+    fetch: async () => new Response(JSON.stringify({}), { status: 200 }),
+  };
+  vm.createContext(ctx);
+  vm.runInContext(
+    fs.readFileSync(new URL('../src/ad-studio/models.js', import.meta.url), 'utf8').replaceAll('export ', ''),
+    ctx,
+  );
+  vm.runInContext(
+    fs.readFileSync(new URL('../src/ad-studio/client.js', import.meta.url), 'utf8'),
+    ctx,
+  );
+
+  // 1. P1-1: resolveShotEngine & adWizardPreflightSummary match Python (flow=5/0, hybrid=3/2, muse=0/5)
+  vm.runInContext(`
+    adStudioState.health = { workbench: { online: true }, muse: { online: false } };
+    adStudioCampaignList = [{ campaign_id: 'existing-au', title: '已有澳洲', source: 'workbench' }];
+    adStudioState.templates = [{
+      id: 'j18-v1',
+      name: 'J18 翡翠询价广告',
+      fps: 30,
+      total_frames: 556,
+      shot_count: 13,
+      qa_samples: 39,
+      tail_modes: ['universal'],
+      variants: [{ code: 'B', name: 'B版' }],
+      character_refs: [
+        { key: 'close', config_path: '../nz-model-a/refs/dayuan_v2_closeup.png', exists: true },
+        { key: 'front', config_path: '../nz-model-a/refs/dayuan_v2_front.png', exists: true },
+      ],
+      shots: [
+        { id: 'shot_01', reuse_clip: '../global-assets/clips/global_product_004.mp4', target_duration: 0.87, vo_text: '' },
+        { id: 'shot_02', preferred_engine: 'flow', lipsync: true, refs: ['close', 'front'], target_duration: 2.7, vo_text: '{greeting}，买翡翠先看什么？', keyframe_prompt: 'kf', video_prompt: 'speak: {vo_text}' },
+        { id: 'shot_03', preferred_engine: 'muse', refs: [], target_duration: 0.7, vo_text: '大小。', keyframe_prompt: 'kf', video_prompt: 'vid' },
+        { id: 'shot_04', reuse_clip: '../global-assets/clips/global_product_004.mp4', target_duration: 1.4, vo_text: '手镯、吊坠，' },
+        { id: 'shot_05', reuse_clip: '../global-assets/clips/global_product_005.mp4', target_duration: 0.83, vo_text: '拍近了都显大。' },
+        { id: 'shot_06', reuse_clip: '../global-assets/clips/global_product_006.mp4', target_duration: 1.6, vo_text: '戒面也一样。' },
+        { id: 'shot_07', preferred_engine: 'muse', refs: [], target_duration: 1.43, vo_text: '下单之前，', keyframe_prompt: 'kf', video_prompt: 'vid' },
+        { id: 'shot_08', reuse_clip: '../global-assets/clips/global_product_004.mp4', target_duration: 1.53, vo_text: '记得问清尺寸。' },
+        { id: 'shot_09', preferred_engine: 'flow', refs: ['close', 'front'], target_duration: 1.43, vo_text: '手镯看内径，', keyframe_prompt: 'kf', video_prompt: 'vid' },
+        { id: 'shot_10', reuse_clip: '../global-assets/clips/global_product_005.mp4', target_duration: 1.23, vo_text: '吊坠看长宽。' },
+        { id: 'shot_11', reuse_clip: '../global-assets/clips/global_product_006.mp4', target_duration: 1.3, vo_text: '看中哪件，' },
+        { id: 'shot_12', preferred_engine: 'flow', refs: ['close', 'front'], target_duration: 2.0, vo_text: '截图私信我，', keyframe_prompt: 'kf', video_prompt: 'vid' },
+        { id: 'shot_13', reuse_clip: '../global-assets/clips/global_product_004.mp4', target_duration: 1.5, vo_text: '我回尺寸和报价。' },
+      ],
+    }];
+    adStudioState.wizard = {
+      title: '',
+      campaign_id: 'existing-au',
+      template_id: 'j18-v1',
+      variant_code: 'B',
+      region_code: 'au',
+      greeting: '澳洲的朋友',
+      engine: 'flow',
+      tail_mode: 'universal',
+      selectedRefSlots: { close: '../nz-model-a/refs/dayuan_v2_closeup.png', front: '../nz-model-a/refs/dayuan_v2_front.png' },
+      shots: [],
+    };
+    adSeedWizardFromTemplate(adStudioState.templates[0], 'B');
+    adStudioState.wizard.campaign_id = 'existing-au';
+  `, ctx);
+
+  // P2 Step 1 validation catches empty title & duplicate campaign_id immediately
+  const s1Errs = vm.runInContext('adValidateWizardStep1(adStudioState.wizard)', ctx);
+  assert.ok(s1Errs.title, 'empty title must fail Step 1 validation');
+  assert.match(s1Errs.campaign_id, /已存在/, 'duplicate campaign_id must fail Step 1 validation');
+
+  // P1-1 strategy consistency
+  const pfFlow = vm.runInContext('adWizardPreflightSummary()', ctx);
+  assert.equal(pfFlow.flowVid, 5);
+  assert.equal(pfFlow.museVid, 0);
+  assert.equal(pfFlow.reuseCount, 8);
+  assert.equal(pfFlow.reuseUniqueFiles, 3);
+  assert.equal(pfFlow.reuseSummaryText, '3 个商品文件供 8 镜使用');
+  assert.equal(pfFlow.needsMuse, false);
+  assert.equal(pfFlow.museWarning, '');
+
+  const pfHybrid = vm.runInContext('adStudioState.wizard.engine = "hybrid"; adWizardPreflightSummary()', ctx);
+  assert.equal(pfHybrid.flowVid, 3);
+  assert.equal(pfHybrid.museVid, 2);
+  assert.equal(pfHybrid.needsMuse, true);
+  assert.match(pfHybrid.museWarning, /Muse/);
+
+  // P1-3 + P2 auto-focus first missing shot & collapse empty QA grid when delivery is null
+  const deliveryHtml = vm.runInContext(`
+    adStudioSelectedId = 'qa-au-gate';
+    const fakeSnap = {
+      campaign: { campaign_id: 'qa-au-gate', title: '澳洲测试', template_id: 'j18-v1', fps: 30, shot_count: 13 },
+      shots: [
+        { id: 'shot_01', engine: 'reuse', vid_ready: true, kf_ready: true },
+        { id: 'shot_02', engine: 'flow', lipsync: true, vid_ready: false, kf_ready: false },
+      ],
+      delivery: null,
+      blockers: [],
+      missing_assets: [{ shot_id: 'shot_02', kind: 'video' }],
+      readiness: {
+        can_continue_production: true,
+        can_assemble: false,
+        missing_video_shots: ['shot_02', 'shot_03', 'shot_07', 'shot_09', 'shot_12'],
+        first_missing_shot_id: 'shot_02',
+        lipsync_shot_ids: ['shot_02'],
+        assemble_block_reasons: ['缺少 5 个镜头视频'],
+      },
+      latest_export: {
+        version_tag: 'v001',
+        rel_dir: 'qa-au-gate/exports/v001',
+        export_dir: 'C:/tmp/qa-au-gate/exports/v001',
+        voice_segment_count: 7,
+        shot_count: 13,
+        unresolved_vars: [],
+        files: [{ filename: 'qa-au-gate-voicestudio.srt', size_bytes: 512, sha256: 'e'.repeat(64), preview: '1\\n00:00:00,900 --> 00:00:03,460\\n澳洲的朋友，买翡翠先看什么？' }],
+      },
+    };
+    adSyncShotSelection(fakeSnap);
+    adSnapshotDeliveryHtml(fakeSnap);
+  `, ctx);
+  assert.equal(vm.runInContext('adStudioState.selectedShotId', ctx), 'shot_02', 'must auto-focus first missing shot');
+  assert.match(deliveryHtml, /data-ad-goto-shot="shot_02"/);
+  assert.match(deliveryHtml, /去补齐 5 个镜头/);
+  assert.doesNotMatch(deliveryHtml, /data-ad-seek=/, 'QA seek buttons must be collapsed when delivery is null');
+  assert.match(deliveryHtml, /已写入目录 · v001/);
+  assert.match(deliveryHtml, /发起下载 VoiceStudio SRT/);
+});
